@@ -5,17 +5,12 @@ import (
 	"testing"
 
 	"github.com/luiul/orchard/internal/model"
-	"github.com/luiul/orchard/internal/paths"
 	"github.com/luiul/orchard/internal/pipeline"
 	"github.com/luiul/orchard/internal/router"
 )
 
 func tinyPipeline() *pipeline.Pipeline {
 	return &pipeline.Pipeline{
-		Cfg: paths.Config{
-			DefaultRegion: "eu-west-1",
-			ExtraRegions:  []string{"us-east-1"},
-		},
 		Router: router.Deployment{Reachable: true},
 	}
 }
@@ -23,14 +18,13 @@ func tinyPipeline() *pipeline.Pipeline {
 func TestJSONModelStatus(t *testing.T) {
 	p := tinyPipeline()
 	rows := []model.Row{{
-		Provider:       model.Bedrock,
-		ID:             "b1",
+		Provider:       model.Router,
+		ID:             "r1",
 		Catalog:        model.Yes,
 		ListedDeployed: model.Yes,
 		Candidate:      model.Yes,
 		Invocable:      model.Unknown,
 		Scoped:         model.Yes,
-		Region:         "eu-west-1",
 	}}
 	drift := model.Drift{
 		DeployedUnknownToPi:    []string{},
@@ -52,13 +46,7 @@ func TestJSONModelStatus(t *testing.T) {
   "generatedAt": "2026-10-01T00:00:00Z",
   "meta": {
     "circuitTripped": false,
-    "defaultRegion": "eu-west-1",
-    "degradedRegions": {},
     "probed": false,
-    "regions": [
-      "eu-west-1",
-      "us-east-1"
-    ],
     "routerError": null,
     "routerReachable": true
   },
@@ -66,12 +54,11 @@ func TestJSONModelStatus(t *testing.T) {
     {
       "candidate": "yes",
       "catalog": "yes",
-      "id": "b1",
+      "id": "r1",
       "invocable": "unknown",
       "listedDeployed": "yes",
       "note": "",
-      "provider": "amazon-bedrock",
-      "region": "eu-west-1",
+      "provider": "ai-model-router",
       "scoped": "yes",
       "stats": {
         "context": 0,
@@ -146,18 +133,17 @@ func TestJSONStatsAndCosts(t *testing.T) {
 
 func TestTableRendersStatesAndNotes(t *testing.T) {
 	rows := []model.Row{{
-		Provider:       model.Bedrock,
-		ID:             "b1",
+		Provider:       model.Router,
+		ID:             "r1",
 		Catalog:        model.Yes,
 		ListedDeployed: model.Yes,
 		Candidate:      model.Yes,
 		Invocable:      model.Unknown,
 		Scoped:         model.No,
-		Region:         "eu-west-1",
 		Note:           "(some reason)",
 	}}
 	table := Table(rows)
-	for _, want := range []string{"Model status (scope is independent of usability)", "provider", "listed/deployed", "bedrock", "b1", "yes", "?", "eu-west-1 (some reason)"} {
+	for _, want := range []string{"Model status (scope is independent of usability)", "provider", "deployed", "router", "r1", "yes", "?", "(some reason)"} {
 		if !strings.Contains(table, want) {
 			t.Errorf("table lacks %q:\n%s", want, table)
 		}
@@ -183,16 +169,12 @@ func TestDriftSectionsOnlyNonEmpty(t *testing.T) {
 func TestSummarize(t *testing.T) {
 	p := tinyPipeline()
 	p.Catalog = []model.CatalogEntry{
-		{Provider: model.Bedrock, ID: "b1"},
 		{Provider: model.Router, ID: "r1"},
 	}
-	p.BedrockCandidates = map[string]string{"b1": "eu-west-1"}
 	p.RouterCandidates = []string{"r1"}
 	p.Router = router.Deployment{Reachable: true, Deployed: []string{"r1"}}
 	out := Summarize(p)
 	for _, want := range []string{
-		"regions scanned: eu-west-1, us-east-1 (default: eu-west-1)",
-		"bedrock: 1 catalog, 1 candidates, 0 invocable (not probed; candidates are unverified)",
 		"router: 1 catalog, 1 deployed, 0 invocable (not probed; candidates are unverified)",
 	} {
 		if !strings.Contains(out, want) {

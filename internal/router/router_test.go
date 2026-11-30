@@ -350,7 +350,7 @@ func TestLoadRegistryMissingFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(registry.ProbeRegionOverrides) != 0 || len(registry.RouterModelOverrides) != 0 {
+	if len(registry.RouterModelOverrides) != 0 {
 		t.Errorf("got %+v", registry)
 	}
 }
@@ -364,9 +364,6 @@ func TestLoadRegistryReadsOverrides(t *testing.T) {
 	registry, err := LoadRegistry(path)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if registry.ProbeRegionOverrides["a"] != "b" {
-		t.Errorf("probeRegionOverrides: %v", registry.ProbeRegionOverrides)
 	}
 	if registry.RouterModelOverrides["m"]["name"] != "M" {
 		t.Errorf("routerModelOverrides: %v", registry.RouterModelOverrides)

@@ -1,6 +1,5 @@
-// Package artifacts reads Pi's curated model scope and renders the two files
-// Orchard may sync: the verified Bedrock region map and the deployed router
-// model definitions. It never changes Pi's enabledModels or default model.
+// Package artifacts reads Pi's curated model scope and renders router model
+// definitions. It never changes Pi's enabledModels or default model.
 package artifacts
 
 import (
@@ -101,32 +100,6 @@ func AtomicWrite(path, text string) error {
 
 // marshalIndent keeps artifact renderers using one JSON formatting helper.
 var marshalIndent = model.MarshalIndent
-
-// RenderBedrockModels renders sorted JSON for the verified Bedrock map.
-func RenderBedrockModels(mapping map[string]string, defaultRegion, generatedAt string) (string, error) {
-	if mapping == nil {
-		mapping = map[string]string{}
-	}
-	doc := map[string]any{
-		"generatedAt":   generatedAt,
-		"defaultRegion": defaultRegion,
-		"models":        mapping,
-	}
-	text, err := marshalIndent(doc)
-	if err != nil {
-		return "", err
-	}
-	return text + "\n", nil
-}
-
-// WriteBedrockModels renders and atomically writes bedrock-models.json.
-func WriteBedrockModels(path string, mapping map[string]string, defaultRegion, generatedAt string) error {
-	text, err := RenderBedrockModels(mapping, defaultRegion, generatedAt)
-	if err != nil {
-		return err
-	}
-	return AtomicWrite(path, text)
-}
 
 // findValueSpan does a string-aware bracket match: given the byte index of
 // an opening '[' or '{', it returns the (start, end) span of the whole

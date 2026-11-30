@@ -10,33 +10,6 @@ import (
 	"github.com/luiul/orchard/internal/router"
 )
 
-func TestRenderBedrockModelsIsKeySortedAndStable(t *testing.T) {
-	text, err := RenderBedrockModels(map[string]string{"b": "us-east-1", "a": "eu-west-1"}, "eu-west-1", "2026-10-01T00:00:00Z")
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := `{
-  "defaultRegion": "eu-west-1",
-  "generatedAt": "2026-10-01T00:00:00Z",
-  "models": {
-    "a": "eu-west-1",
-    "b": "us-east-1"
-  }
-}
-`
-	if text != want {
-		t.Errorf("got:\n%s\nwant:\n%s", text, want)
-	}
-	// Unchanged inputs produce byte-identical output.
-	again, err := RenderBedrockModels(map[string]string{"a": "eu-west-1", "b": "us-east-1"}, "eu-west-1", "2026-10-01T00:00:00Z")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if again != text {
-		t.Error("not byte-identical across input orders")
-	}
-}
-
 func TestAtomicWritePreservesMode(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "models.json")
 	if err := os.WriteFile(path, []byte("old"), 0o640); err != nil {
@@ -54,24 +27,17 @@ func TestAtomicWritePreservesMode(t *testing.T) {
 	}
 }
 
-func TestWriteBedrockModelsIsAtomic(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "bedrock-models.json")
-	if err := WriteBedrockModels(path, map[string]string{"m": "eu-west-1"}, "eu-west-1", "2026-10-01T00:00:00Z"); err != nil {
+func TestAtomicWriteIsStableAndCleansUp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "models.json")
+	if err := AtomicWrite(path, "same"); err != nil {
 		t.Fatal(err)
 	}
-	first, err := os.ReadFile(path)
-	if err != nil {
+	if err := AtomicWrite(path, "same"); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteBedrockModels(path, map[string]string{"m": "eu-west-1"}, "eu-west-1", "2026-10-01T00:00:00Z"); err != nil {
-		t.Fatal(err)
-	}
-	again, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(first) != string(again) {
-		t.Error("not byte-identical")
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "same" {
+		t.Fatalf("unexpected write: %s, %v", data, err)
 	}
 	matches, err := filepath.Glob(filepath.Join(filepath.Dir(path), "*.tmp"))
 	if err != nil || len(matches) != 0 {
@@ -84,7 +50,7 @@ func TestWriteBedrockModelsIsAtomic(t *testing.T) {
 func sampleModelsJSON() string {
 	return `{
   "providers": {
-    "amazon-bedrock": {
+    "google-vertex": {
       "modelOverrides": {
         "x.y": {
           "cost": {
@@ -233,14 +199,11 @@ func TestWriteModelsJSONSortsByID(t *testing.T) {
 	}
 }
 
-func TestSpliceRealModelsJSONPreservesOtherSections(t *testing.T) {
-	path := os.ExpandEnv("$HOME/dotfiles/pi/.pi/agent/models.json")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Skip("dotfiles checkout not present")
-	}
+func TestSplicePreservesNativeVertexAndOtherSections(t *testing.T) {
+	data := []byte(sampleModelsJSON())
 	var doc map[string]any
-	if err := json.Unmarshal(data, &doc); err != nil {
+	err := json.Unmarshal(data, &doc)
+	if err != nil {
 		t.Fatal(err)
 	}
 	providers := doc["providers"].(map[string]any)
@@ -261,8 +224,8 @@ func TestSpliceRealModelsJSONPreservesOtherSections(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkProviders := check["providers"].(map[string]any)
-	if !jsonEqual(checkProviders["amazon-bedrock"], providers["amazon-bedrock"]) {
-		t.Error("amazon-bedrock section changed")
+	if !jsonEqual(checkProviders["google-vertex"], providers["google-vertex"]) {
+		t.Error("native Vertex section changed")
 	}
 	routerBefore := providers["ai-model-router"].(map[string]any)
 	routerAfter := checkProviders["ai-model-router"].(map[string]any)

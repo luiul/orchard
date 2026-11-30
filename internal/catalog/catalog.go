@@ -25,7 +25,8 @@ var runListModels = func(ctx context.Context) (stdout, stderr string, err error)
 }
 
 // Parse turns `pi --list-models` output into entries. The header line,
-// blank lines, and malformed lines (field count != 6) are skipped.
+// blank lines, and short malformed lines are skipped. IDs can contain spaces;
+// the final four columns are context, output limit, thinking, and images.
 func Parse(text string) []model.CatalogEntry {
 	var entries []model.CatalogEntry
 	for line := range strings.Lines(text) {
@@ -34,16 +35,16 @@ func Parse(text string) []model.CatalogEntry {
 			continue
 		}
 		parts := strings.Fields(line)
-		if len(parts) != 6 {
+		if len(parts) < 6 {
 			continue
 		}
 		entries = append(entries, model.CatalogEntry{
 			Provider: parts[0],
-			ID:       parts[1],
-			Context:  parts[2],
-			MaxOut:   parts[3],
-			Thinking: parts[4],
-			Images:   parts[5],
+			ID:       strings.Join(parts[1:len(parts)-4], " "),
+			Context:  parts[len(parts)-4],
+			MaxOut:   parts[len(parts)-3],
+			Thinking: parts[len(parts)-2],
+			Images:   parts[len(parts)-1],
 		})
 	}
 	return entries

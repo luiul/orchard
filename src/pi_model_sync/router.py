@@ -5,8 +5,7 @@ Live ground truth is `GET /v1/models` (deployed ids) and
 `GET /v1/model/info` (cost/context metadata per model, sometimes null).
 Auth: Bearer `$AI_MODEL_ROUTER_API_KEY` (loaded from gitignored
 `~/dotfiles/.env` when unset, see paths.py). An unreachable gateway (no VPN)
-is not an error: every router rung becomes "unknown" and the Bedrock side
-continues. `--strict` turns that into a failure.
+sets router status to unknown. `--strict` turns that into a failure.
 
 Metadata chain per field, per issue decision 2:
 
@@ -47,10 +46,9 @@ def load_registry(path: Path) -> dict[str, Any]:
     a broken hand-maintained file should be fixed, not silently ignored.
     """
     if not path.is_file():
-        return {"probeRegionOverrides": {}, "routerModelOverrides": {}}
+        return {"routerModelOverrides": {}}
     data = json.loads(path.read_text())
     return {
-        "probeRegionOverrides": data.get("probeRegionOverrides", {}),
         "routerModelOverrides": data.get("routerModelOverrides", {}),
     }
 

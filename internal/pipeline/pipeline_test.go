@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/luiul/orchard/internal/bedrock"
 	"github.com/luiul/orchard/internal/catalog"
 	"github.com/luiul/orchard/internal/model"
 	"github.com/luiul/orchard/internal/paths"
@@ -18,7 +17,7 @@ import (
 // afterwards.
 func swapSeams(t *testing.T) {
 	t.Helper()
-	old := []any{loadCatalog, checkSSO, fetchListings, fetchRouter, loadRegistry, readPatterns, probeAll}
+	oldCatalog, oldRouter, oldPatterns, oldProbe := loadCatalog, fetchRouter, readPatterns, probeAll
 
 	oldScope := resolveScope
 	resolveScope = func(_ context.Context, entries []model.CatalogEntry, patterns []string, _ string) (catalog.Scope, error) {
@@ -50,22 +49,11 @@ func swapSeams(t *testing.T) {
 	t.Cleanup(func() { readModelConfig = oldRead })
 	loadCatalog = func(context.Context) ([]model.CatalogEntry, error) {
 		return []model.CatalogEntry{
-			{Provider: model.Bedrock, ID: "b1", Context: "200K", MaxOut: "64K", Thinking: "yes", Images: "yes"},
-			{Provider: model.Bedrock, ID: "b2", Context: "200K", MaxOut: "64K", Thinking: "no", Images: "no"},
-			{Provider: model.Bedrock, ID: "b3", Context: "200K", MaxOut: "64K", Thinking: "no", Images: "no"},
+			{Provider: "google-vertex", ID: "gemini-native"},
+			{Provider: "amazon-bedrock", ID: "historical"},
 			{Provider: model.Router, ID: "r1", Context: "1M", MaxOut: "128K", Thinking: "yes", Images: "yes"},
 			{Provider: model.Router, ID: "r2", Context: "200K", MaxOut: "64K", Thinking: "yes", Images: "no"},
 		}, nil
-	}
-	checkSSO = func(context.Context, paths.Config) error { return nil }
-	fetchListings = func(context.Context, paths.Config) bedrock.Listings {
-		return bedrock.Listings{
-			ByRegion: map[string]map[string]bool{
-				"eu-west-1": {"b1": true, "b2": true},
-				"us-east-1": {"b1": true},
-			},
-			Degraded: map[string]string{},
-		}
 	}
 	fetchRouter = func(context.Context, paths.Config) (router.Deployment, error) {
 		return router.Deployment{
@@ -77,45 +65,28 @@ func swapSeams(t *testing.T) {
 			},
 		}, nil
 	}
-	loadRegistry = func(string) (router.Registry, error) {
-		return router.Registry{
-			ProbeRegionOverrides: map[string]string{},
-			RouterModelOverrides: map[string]map[string]any{},
-		}, nil
-	}
-	readPatterns = func(string) ([]string, error) { return []string{"b1*", "r1*"}, nil }
+	readPatterns = func(string) ([]string, error) { return []string{"r1*"}, nil }
 	probeAll = func(_ context.Context, targets []probe.Target, _ paths.Config) probe.Batch {
 		outcomes := make([]probe.Outcome, 0, len(targets))
 		for _, target := range targets {
 			status := probe.OK
 			reason := ""
-			if target.ID == "b2" {
-				status = probe.FAIL
-				reason = "(AccessDeniedException: no marketplace subscription)"
+			if target.Provider != model.Router {
+				t.Fatal("probed an unrelated provider")
 			}
 			outcomes = append(outcomes, probe.Outcome{
-				ID: target.ID, Provider: target.Provider, Region: target.Region, Status: status, Reason: reason,
+				ID: target.ID, Provider: target.Provider, Status: status, Reason: reason,
 			})
 		}
 		return probe.Batch{Outcomes: outcomes}
 	}
 	t.Cleanup(func() {
-		loadCatalog = old[0].(func(context.Context) ([]model.CatalogEntry, error))
-		checkSSO = old[1].(func(context.Context, paths.Config) error)
-		fetchListings = old[2].(func(context.Context, paths.Config) bedrock.Listings)
-		fetchRouter = old[3].(func(context.Context, paths.Config) (router.Deployment, error))
-		loadRegistry = old[4].(func(string) (router.Registry, error))
-		readPatterns = old[5].(func(string) ([]string, error))
-		probeAll = old[6].(func(context.Context, []probe.Target, paths.Config) probe.Batch)
+		loadCatalog, fetchRouter, readPatterns, probeAll = oldCatalog, oldRouter, oldPatterns, oldProbe
 	})
 }
 
 func testConfig() paths.Config {
-	return paths.Config{
-		DefaultRegion: "eu-west-1",
-		ExtraRegions:  []string{"us-east-1"},
-		AWSProfile:    "sso-bedrock",
-	}
+	return paths.Config{}
 }
 
 func rowByID(rows []model.Row, provider, id string) model.Row {
@@ -138,28 +109,8 @@ func TestRunProbedPipelineRowsAndDrift(t *testing.T) {
 	}
 	rows := p.Rows()
 
-	b1 := rowByID(rows, model.Bedrock, "b1")
-	if b1.ListedDeployed != model.Yes || b1.Candidate != model.Yes || b1.Invocable != model.Yes {
-		t.Errorf("b1 states: %+v", b1)
-	}
-	if b1.Scoped != model.Yes || b1.Region != "eu-west-1" {
-		t.Errorf("b1: %+v", b1)
-	}
-	if b1.Stats.Context != 200_000 || !b1.Stats.Reasoning || !b1.Stats.Vision {
-		t.Errorf("b1 stats: %+v", b1.Stats)
-	}
-
-	b2 := rowByID(rows, model.Bedrock, "b2")
-	if b2.Invocable != model.No {
-		t.Errorf("b2 invocable: %v", b2.Invocable)
-	}
-	if b2.Note == "" {
-		t.Error("b2 note empty")
-	}
-
-	b3 := rowByID(rows, model.Bedrock, "b3")
-	if b3.ListedDeployed != model.No || b3.Candidate != model.No || b3.Invocable != model.Unknown {
-		t.Errorf("b3 states: %+v", b3)
+	if len(rows) != 3 {
+		t.Fatalf("unexpected router rows: %+v", rows)
 	}
 
 	r1 := rowByID(rows, model.Router, "r1")
@@ -199,14 +150,31 @@ func TestRunNoProbeCandidatesStandIn(t *testing.T) {
 		t.Fatal("expected no probes")
 	}
 	rows := p.Rows()
-	if r := rowByID(rows, model.Bedrock, "b1"); r.Invocable != model.Unknown {
-		t.Errorf("b1 invocable: %v", r.Invocable)
+	if r := rowByID(rows, model.Router, "r1"); r.Invocable != model.Unknown {
+		t.Errorf("r1 invocable: %v", r.Invocable)
 	}
 	// Without probes, the report must not call any candidate invocable or
 	// decide which patterns are unmatched.
 	drift := p.Drift()
 	if len(drift.InvocableUncovered) != 0 || len(drift.UnmatchedScopePatterns) != 0 {
 		t.Errorf("unverified drift: %+v", drift)
+	}
+}
+
+func TestDriftDoesNotRejectUnverifiedNativeProviderPatterns(t *testing.T) {
+	p := &Pipeline{
+		Patterns: []string{"ai-model-router/*", "google-vertex/*", "google-vertex/not-in-catalog", "gemini-native", "unknown-bare-pattern", "ai-model-router/missing"},
+		Scope: catalog.Scope{Selected: map[string]bool{model.Router + "\x00r1": true}, Matches: map[string][]string{
+			"ai-model-router/*": {model.Router + "\x00r1"},
+			"google-vertex/*":   {"google-vertex\x00gemini-native"},
+			"gemini-native":     {"google-vertex\x00gemini-native"},
+		}},
+		Router: router.Deployment{Reachable: true, Deployed: []string{"r1"}},
+		Probes: &probe.Batch{Outcomes: []probe.Outcome{{Provider: model.Router, ID: "r1", Status: probe.OK}}},
+	}
+	drift := p.Drift()
+	if len(drift.UnmatchedScopePatterns) != 1 || drift.UnmatchedScopePatterns[0] != "ai-model-router/missing" {
+		t.Fatalf("negative claims beyond router evidence: %+v", drift)
 	}
 }
 

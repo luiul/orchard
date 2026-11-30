@@ -35,7 +35,7 @@ func TestParsesCapturedFixture(t *testing.T) {
 	bedrock, router := 0, 0
 	for _, e := range entries {
 		switch e.Provider {
-		case model.Bedrock:
+		case "amazon-bedrock":
 			bedrock++
 		case model.Router:
 			router++
@@ -65,7 +65,7 @@ func TestFieldsAreSplit(t *testing.T) {
 	if !ok {
 		t.Fatal("bedrock haiku missing")
 	}
-	if haiku.Provider != model.Bedrock || haiku.Context != "200K" {
+	if haiku.Provider != "amazon-bedrock" || haiku.Context != "200K" {
 		t.Errorf("haiku: %+v", haiku)
 	}
 }
@@ -75,6 +75,14 @@ func TestHeaderAndBlankLinesAreSkipped(t *testing.T) {
 	entries := Parse(text)
 	if len(entries) != 1 || entries[0].ID != "m1" {
 		t.Errorf("got %+v", entries)
+	}
+}
+
+func TestSpacedRouterIDPreservesTrailingColumns(t *testing.T) {
+	entries := Parse("ai-model-router  Claude Sonnet 5.5  1M  128K  yes  yes\n")
+	want := model.CatalogEntry{Provider: model.Router, ID: "Claude Sonnet 5.5", Context: "1M", MaxOut: "128K", Thinking: "yes", Images: "yes"}
+	if len(entries) != 1 || entries[0] != want {
+		t.Fatalf("spaced router row lost: %+v", entries)
 	}
 }
 

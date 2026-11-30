@@ -38,5 +38,5 @@ def test_invalid_probe_timeout_env_exits_2():
 
 def test_sync_help_documents_parity_flags():
     result = runner.invoke(app, ["sync", "--help"])
-    for flag in ("--dry-run", "--no-probe", "--strict"):
+    for flag in ("--dry-run", "--strict"):
         assert flag in result.output

@@ -144,14 +144,14 @@ def test_normalize_model_id():
 
 def test_load_registry_missing_file(tmp_path):
     registry = load_registry(tmp_path / "model-registry.json")
-    assert registry == {"probeRegionOverrides": {}, "routerModelOverrides": {}}
+    assert registry == {"routerModelOverrides": {}}
 
 
 def test_load_registry_reads_overrides(tmp_path):
     path = tmp_path / "model-registry.json"
     path.write_text(json.dumps({"probeRegionOverrides": {"a": "b"}, "routerModelOverrides": {"m": {"name": "M"}}}))
     registry = load_registry(path)
-    assert registry["probeRegionOverrides"] == {"a": "b"}
+    assert "probeRegionOverrides" not in registry  # Obsolete keys are ignored.
     assert registry["routerModelOverrides"]["m"]["name"] == "M"
 
 

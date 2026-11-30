@@ -9,25 +9,16 @@ import (
 	"github.com/luiul/orchard/internal/probe"
 )
 
-// SyncReady refuses to overwrite either artifact if the scan or probes are
-// incomplete. A failed probe for an existing mapped model is ambiguous and
-// needs review; it is not evidence that the model has been retired.
-func (p *Pipeline) SyncReady(previous map[string]string) error {
+// SyncReady refuses to overwrite router definitions unless every deployed model
+// passed its staged probe.
+func (p *Pipeline) SyncReady() error {
 	if p.Probes == nil || p.Probes.Tripped {
 		return fmt.Errorf("probes did not complete")
 	}
-	if len(p.Listings.Degraded) > 0 || !p.Router.Reachable {
+	if !p.Router.Reachable {
 		return fmt.Errorf("one or more model sources did not respond")
 	}
-	if len(p.Listings.ByRegion) != len(p.Cfg.Regions()) {
-		return fmt.Errorf("bedrock discovery did not cover every configured region")
-	}
-	for _, region := range p.Cfg.Regions() {
-		if _, ok := p.Listings.ByRegion[region]; !ok {
-			return fmt.Errorf("bedrock discovery missing region %s", region)
-		}
-	}
-	if len(p.InvocableBedrock()) == 0 || len(p.InvocableRouter()) == 0 {
+	if len(p.InvocableRouter()) == 0 {
 		return fmt.Errorf("one provider has no verified models")
 	}
 	if len(p.RouterCandidates) != len(p.Router.Deployed) {
@@ -44,11 +35,6 @@ func (p *Pipeline) SyncReady(previous map[string]string) error {
 		}
 	}
 	var unprobed []string
-	for id := range p.BedrockCandidates {
-		if _, ok := results[model.Bedrock+"\x00"+id]; !ok {
-			unprobed = append(unprobed, id)
-		}
-	}
 	for _, id := range p.RouterCandidates {
 		outcome, ok := results[model.Router+"\x00"+id]
 		if !ok {
@@ -67,22 +53,6 @@ func (p *Pipeline) SyncReady(previous map[string]string) error {
 		if row.Candidate == model.Yes && row.Invocable == model.Unknown {
 			return fmt.Errorf("probe outcome for %s is uncertain", row.ID)
 		}
-	}
-	var lost []string
-	verified := p.InvocableBedrock()
-	knownBedrock := p.CatalogIDs(model.Bedrock)
-	for id := range previous {
-		if !knownBedrock[id] {
-			lost = append(lost, id)
-			continue
-		}
-		if _, ok := verified[id]; !ok {
-			lost = append(lost, id)
-		}
-	}
-	if len(lost) != 0 {
-		sort.Strings(lost)
-		return fmt.Errorf("previously mapped models are unverified: %s", strings.Join(lost, ", "))
 	}
 	return nil
 }

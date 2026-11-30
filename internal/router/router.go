@@ -27,7 +27,6 @@ var sourceRank = map[string]int{"router": 0, "bundled": 1, "override": 2, "defau
 
 // Registry is the hand-maintained model registry stowed in ~/dotfiles.
 type Registry struct {
-	ProbeRegionOverrides map[string]string
 	RouterModelOverrides map[string]map[string]any
 }
 
@@ -36,7 +35,6 @@ type Registry struct {
 // fixed, not silently ignored.
 func LoadRegistry(path string) (Registry, error) {
 	empty := Registry{
-		ProbeRegionOverrides: map[string]string{},
 		RouterModelOverrides: map[string]map[string]any{},
 	}
 	data, err := os.ReadFile(path)
@@ -47,16 +45,12 @@ func LoadRegistry(path string) (Registry, error) {
 		return empty, err
 	}
 	var raw struct {
-		ProbeRegionOverrides map[string]string         `json:"probeRegionOverrides"`
 		RouterModelOverrides map[string]map[string]any `json:"routerModelOverrides"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return empty, err
 	}
 	reg := empty
-	if raw.ProbeRegionOverrides != nil {
-		reg.ProbeRegionOverrides = raw.ProbeRegionOverrides
-	}
 	if raw.RouterModelOverrides != nil {
 		reg.RouterModelOverrides = raw.RouterModelOverrides
 	}

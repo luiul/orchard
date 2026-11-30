@@ -7,48 +7,6 @@ import (
 	"strings"
 )
 
-// BedrockMap parses the saved map so sync can protect previously verified
-// models before replacing the file. A missing file is an empty map.
-func BedrockMap(before []byte) (map[string]string, error) {
-	if len(before) == 0 {
-		return map[string]string{}, nil
-	}
-	var current struct {
-		Models map[string]string `json:"models"`
-	}
-	if err := json.Unmarshal(before, &current); err != nil {
-		return nil, fmt.Errorf("parse current Bedrock map: %w", err)
-	}
-	if current.Models == nil {
-		return nil, fmt.Errorf("current Bedrock map has no models object")
-	}
-	return current.Models, nil
-}
-
-// PreviewBedrock describes the model IDs and regions a sync would change.
-func PreviewBedrock(before []byte, after map[string]string) (string, error) {
-	previous, err := BedrockMap(before)
-	if err != nil {
-		return "", err
-	}
-	var changes []string
-	for id, region := range after {
-		old, ok := previous[id]
-		if !ok {
-			changes = append(changes, "+ "+id+" ("+region+")")
-		} else if old != region {
-			changes = append(changes, "~ "+id+" ("+old+" -> "+region+")")
-		}
-	}
-	for id, region := range previous {
-		if _, ok := after[id]; !ok {
-			changes = append(changes, "- "+id+" ("+region+")")
-		}
-	}
-	sort.Strings(changes)
-	return strings.Join(changes, "\n"), nil
-}
-
 // PreviewRouter shows which deployed IDs would be added or removed from Pi.
 func PreviewRouter(before, after string) (string, error) {
 	ids := func(text string) (map[string]bool, error) {

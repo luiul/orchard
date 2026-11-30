@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/luiul/orchard/internal/bedrock"
 	"github.com/luiul/orchard/internal/model"
 	"github.com/luiul/orchard/internal/paths"
 	"github.com/luiul/orchard/internal/pipeline"
@@ -21,12 +20,11 @@ import (
 func syncFixture(t *testing.T) paths.Config {
 	t.Helper()
 	dir := t.TempDir()
-	cfg := paths.Config{PISettings: filepath.Join(dir, "snapshot.json"), LiveSettings: filepath.Join(dir, "live.json"), ModelsJSON: filepath.Join(dir, "models.json"), BedrockModelsJSON: filepath.Join(dir, "bedrock.json"), DefaultRegion: "eu-west-1"}
+	cfg := paths.Config{PISettings: filepath.Join(dir, "snapshot.json"), LiveSettings: filepath.Join(dir, "live.json"), ModelsJSON: filepath.Join(dir, "models.json")}
 	files := map[string]string{
-		cfg.PISettings:        `{"enabledModels":["*"]}`,
-		cfg.LiveSettings:      `{"enabledModels":["*"]}`,
-		cfg.BedrockModelsJSON: `{"models":{"b1":"eu-west-1"}}`,
-		cfg.ModelsJSON:        `{"providers":{"ai-model-router":{"baseUrl":"https://test.invalid/v1","api":"openai-completions","apiKey":"$AI_MODEL_ROUTER_API_KEY","models":[{"id":"old"}]}}}`,
+		cfg.PISettings:   `{"defaultProvider":"google-vertex","defaultModel":"gemini-native","enabledModels":["*"]}`,
+		cfg.LiveSettings: `{"defaultProvider":"google-vertex","defaultModel":"gemini-native","enabledModels":["*"]}`,
+		cfg.ModelsJSON:   `{"providers":{"google-vertex":{"models":[{"id":"gemini-native","contextWindow":1000000}]},"unrelated":{"apiKey":"$UNRELATED_KEY"},"ai-model-router":{"baseUrl":"https://test.invalid/v1","api":"openai-completions","apiKey":"$AI_MODEL_ROUTER_API_KEY","models":[{"id":"old"}]}}}`,
 	}
 	for path, text := range files {
 		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
@@ -41,12 +39,11 @@ func syncFixture(t *testing.T) paths.Config {
 			t.Fatal("sync did not request probes")
 		}
 		return &pipeline.Pipeline{
-			Cfg: cfg, Patterns: []string{"*"}, Catalog: []model.CatalogEntry{{Provider: model.Bedrock, ID: "b1"}},
-			RouterConfig:      files[cfg.ModelsJSON],
-			Listings:          bedrock.Listings{ByRegion: map[string]map[string]bool{"eu-west-1": {"b1": true}}},
-			BedrockCandidates: map[string]string{"b1": "eu-west-1"}, RouterCandidates: []string{"new"},
-			Router: router.Deployment{Reachable: true, Deployed: []string{"new"}, Entries: map[string]router.ModelEntry{"new": {Entry: router.Entry{ID: "new", Name: "New", Input: []string{"text"}, ContextWindow: 200000, MaxTokens: 64000}}}},
-			Probes: &probe.Batch{Outcomes: []probe.Outcome{{Provider: model.Bedrock, ID: "b1", Region: "eu-west-1", Status: probe.OK}, {Provider: model.Router, ID: "new", Status: probe.OK}}},
+			Cfg: cfg, Patterns: []string{"*"},
+			RouterConfig:     files[cfg.ModelsJSON],
+			RouterCandidates: []string{"new"},
+			Router:           router.Deployment{Reachable: true, Deployed: []string{"new"}, Entries: map[string]router.ModelEntry{"new": {Entry: router.Entry{ID: "new", Name: "New", Input: []string{"text"}, ContextWindow: 200000, MaxTokens: 64000}}}},
+			Probes:           &probe.Batch{Outcomes: []probe.Outcome{{Provider: model.Router, ID: "new", Status: probe.OK}}},
 		}, nil
 	}
 	return cfg
@@ -67,6 +64,13 @@ func TestSyncDryRunRendersWithoutWriting(t *testing.T) {
 
 func TestSyncWritesVerifiedDefinitions(t *testing.T) {
 	cfg := syncFixture(t)
+	before, _ := os.ReadFile(cfg.ModelsJSON)
+	snapshot, _ := os.ReadFile(cfg.PISettings)
+	live, _ := os.ReadFile(cfg.LiveSettings)
+	legacyMap := filepath.Join(filepath.Dir(cfg.ModelsJSON), "bedrock-models.json")
+	if err := os.WriteFile(legacyMap, []byte("historical map, even if malformed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	var out, errs bytes.Buffer
 	if code := commandSync(nil, &out, &errs); code != 0 {
 		t.Fatalf("code %d: %s", code, &errs)
@@ -79,6 +83,24 @@ func TestSyncWritesVerifiedDefinitions(t *testing.T) {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		t.Fatal(err)
 	}
+	providers := doc["providers"].(map[string]any)
+	var original map[string]any
+	if err := json.Unmarshal(before, &original); err != nil {
+		t.Fatal(err)
+	}
+	for _, provider := range []string{"google-vertex", "unrelated"} {
+		got, _ := json.Marshal(providers[provider])
+		want, _ := json.Marshal(original["providers"].(map[string]any)[provider])
+		if !bytes.Equal(got, want) {
+			t.Fatalf("changed %s", provider)
+		}
+	}
+	for path, want := range map[string][]byte{cfg.PISettings: snapshot, cfg.LiveSettings: live, legacyMap: []byte("historical map, even if malformed")} {
+		got, _ := os.ReadFile(path)
+		if !bytes.Equal(got, want) {
+			t.Fatalf("changed unrelated file %s", path)
+		}
+	}
 	if !strings.Contains(string(data), `"id": "new"`) || strings.Contains(string(data), `"id":"old"`) {
 		t.Fatalf("wrong models: %s", data)
 	}
@@ -86,6 +108,7 @@ func TestSyncWritesVerifiedDefinitions(t *testing.T) {
 
 func TestSyncRejectsConfigChangedDuringProbes(t *testing.T) {
 	cfg := syncFixture(t)
+	before, _ := os.ReadFile(cfg.ModelsJSON)
 	old := executePipeline
 	executePipeline = func(ctx context.Context, cfg paths.Config, probes, strict bool) (*pipeline.Pipeline, error) {
 		p, err := old(ctx, cfg, probes, strict)
@@ -94,28 +117,27 @@ func TestSyncRejectsConfigChangedDuringProbes(t *testing.T) {
 		}
 		return p, err
 	}
-	before, _ := os.ReadFile(cfg.BedrockModelsJSON)
 	var out, errs bytes.Buffer
 	if commandSync(nil, &out, &errs) != 1 || !strings.Contains(errs.String(), "models.json changed") {
 		t.Fatalf("unsafe config write: %s", &errs)
 	}
-	after, _ := os.ReadFile(cfg.BedrockModelsJSON)
-	if !bytes.Equal(before, after) {
-		t.Fatal("changed Bedrock map after failed preflight")
+	after, _ := os.ReadFile(cfg.ModelsJSON)
+	if !bytes.Equal(after, []byte(string(before)+"\n")) {
+		t.Fatal("overwrote a concurrent config edit")
 	}
 }
 
 func TestSyncRejectsPartialScanAndFailedRouter(t *testing.T) {
-	for _, scenario := range []string{"region failed", "router failed"} {
+	for _, scenario := range []string{"router unreachable", "router failed"} {
 		t.Run(scenario, func(t *testing.T) {
 			cfg := syncFixture(t)
 			old := executePipeline
 			executePipeline = func(ctx context.Context, cfg paths.Config, probes, strict bool) (*pipeline.Pipeline, error) {
 				p, err := old(ctx, cfg, probes, strict)
-				if scenario == "region failed" {
-					p.Listings.Degraded = map[string]string{"ap-northeast-1": "timeout"}
+				if scenario == "router unreachable" {
+					p.Router.Reachable = false
 				} else {
-					p.Probes.Outcomes[1].Status = probe.FAIL
+					p.Probes.Outcomes[0].Status = probe.FAIL
 				}
 				return p, err
 			}

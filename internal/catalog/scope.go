@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/luiul/orchard/internal/model"
@@ -51,20 +52,54 @@ var runScope = func(ctx context.Context, payload []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	for dir := filepath.Dir(bin); ; dir = filepath.Dir(dir) {
-		data, readErr := os.ReadFile(filepath.Join(dir, "package.json"))
+	dir, err := piPackageDir(bin, os.Getenv("PI_PACKAGE_DIR"), os.Getenv("PI_MANAGED_INSTALL_ROOT"))
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, "node", "--input-type=module", "-e", scopeScript, filepath.Join(dir, "dist", "index.js"))
+	cmd.Stdin = bytes.NewReader(payload)
+	return cmd.Output()
+}
+
+// piPackageDir supports Pi's documented package override and ordinary npm
+// executables. The managed launcher is a shell file, not an npm symlink: use
+// its current-version pointer rather than guessing a release or parsing shell.
+func piPackageDir(bin, override, managedRoot string) (string, error) {
+	isPackage := func(dir string) bool {
+		data, err := os.ReadFile(filepath.Join(dir, "package.json"))
 		var pkg struct {
 			Name string `json:"name"`
 		}
-		if readErr == nil && json.Unmarshal(data, &pkg) == nil && pkg.Name == "@earendil-works/pi-coding-agent" {
-			cmd := exec.CommandContext(ctx, "node", "--input-type=module", "-e", scopeScript, filepath.Join(dir, "dist", "index.js"))
-			cmd.Stdin = bytes.NewReader(payload)
-			return cmd.Output()
+		return err == nil && json.Unmarshal(data, &pkg) == nil && pkg.Name == "@earendil-works/pi-coding-agent"
+	}
+	if override != "" {
+		if isPackage(override) {
+			return override, nil
+		}
+		return "", fmt.Errorf("PI_PACKAGE_DIR is not a Pi coding-agent package")
+	}
+	for dir := filepath.Dir(bin); ; dir = filepath.Dir(dir) {
+		if isPackage(dir) {
+			return dir, nil
 		}
 		if filepath.Dir(dir) == dir {
-			return nil, fmt.Errorf("cannot locate Pi's model scope resolver")
+			break
 		}
 	}
+	if managedRoot == "" {
+		managedRoot = filepath.Join(filepath.Dir(filepath.Dir(bin)), "install")
+	}
+	data, err := os.ReadFile(filepath.Join(managedRoot, "current-version"))
+	if err == nil {
+		version := strings.TrimSpace(string(data))
+		if version != "" && version != "." && version != ".." && filepath.Base(version) == version {
+			dir := filepath.Join(managedRoot, "releases", version, "node_modules", "@earendil-works", "pi-coding-agent")
+			if isPackage(dir) {
+				return dir, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("cannot locate Pi's model scope resolver; set PI_PACKAGE_DIR to the installed Pi package directory")
 }
 
 func ResolveScope(ctx context.Context, models []model.CatalogEntry, patterns []string, modelsPath string) (Scope, error) {

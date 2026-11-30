@@ -1,4 +1,4 @@
-// Package pipeline discovers models in Pi, AWS, and the router, then probes
+// Package pipeline discovers router models in Pi and the router, then probes
 // candidates before claiming that they can be invoked. Fetch and report never
 // change Pi's configuration; sync writes artifacts only after a complete run.
 package pipeline
@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 
 	"github.com/luiul/orchard/internal/artifacts"
-	"github.com/luiul/orchard/internal/bedrock"
 	"github.com/luiul/orchard/internal/catalog"
 	"github.com/luiul/orchard/internal/model"
 	"github.com/luiul/orchard/internal/paths"
@@ -31,10 +31,7 @@ func (e *RouterUnreachableError) Error() string {
 // in this repo's family).
 var (
 	loadCatalog     = catalog.Load
-	checkSSO        = bedrock.CheckSSO
-	fetchListings   = bedrock.FetchListings
 	fetchRouter     = router.Fetch
-	loadRegistry    = router.LoadRegistry
 	readPatterns    = artifacts.ReadPatterns
 	resolveScope    = catalog.ResolveScope
 	probeAll        = probe.All
@@ -43,17 +40,14 @@ var (
 
 // Pipeline holds the source data and model status from one run.
 type Pipeline struct {
-	Cfg               paths.Config
-	Catalog           []model.CatalogEntry
-	Listings          bedrock.Listings
-	Router            router.Deployment
-	Patterns          []string
-	Scope             catalog.Scope
-	BedrockCandidates map[string]string   // id -> first probe region
-	BedrockRegions    map[string][]string // id -> regions worth trying, in order
-	RouterCandidates  []string
-	Probes            *probe.Batch // nil if probing was skipped
-	RouterConfig      string       // full models.json snapshot used to stage router probes
+	Cfg              paths.Config
+	Catalog          []model.CatalogEntry
+	Router           router.Deployment
+	Patterns         []string
+	Scope            catalog.Scope
+	RouterCandidates []string
+	Probes           *probe.Batch // nil if probing was skipped
+	RouterConfig     string       // full models.json snapshot used to stage router probes
 }
 
 // Probed reports whether live probes ran.
@@ -68,21 +62,6 @@ func (p *Pipeline) CatalogIDs(provider string) map[string]bool {
 		}
 	}
 	return ids
-}
-
-// InvocableBedrock maps each successful Bedrock probe to its working region.
-// A candidate without a probe is never counted as invocable.
-func (p *Pipeline) InvocableBedrock() map[string]string {
-	if p.Probes == nil {
-		return map[string]string{}
-	}
-	out := map[string]string{}
-	for _, o := range p.Probes.Outcomes {
-		if o.Provider == model.Bedrock && o.Status == probe.OK {
-			out[o.ID] = o.Region
-		}
-	}
-	return out
 }
 
 // InvocableRouter lists router IDs with successful probes, sorted.
@@ -106,15 +85,9 @@ func (p *Pipeline) InvocableRouter() []string {
 func (p *Pipeline) Rows() []model.Row {
 	probeByKey := map[string]probe.Outcome{}
 	systemic := map[string]bool{}
-	bedrockSuccess := map[string]bool{}
 	if p.Probes != nil {
 		for _, o := range p.Probes.Outcomes {
 			key := o.Provider + "\x00" + o.ID
-			if o.Provider == model.Bedrock {
-				if o.Status == probe.OK {
-					bedrockSuccess[o.ID] = true
-				}
-			}
 			if o.Status == probe.SKIP || o.Systemic {
 				systemic[key] = true
 			}
@@ -137,55 +110,6 @@ func (p *Pipeline) Rows() []model.Row {
 	}
 
 	rows := []model.Row{}
-	workingRegions := p.InvocableBedrock()
-	listedAll := p.Listings.AllIDs()
-	degraded := len(p.Listings.Degraded) > 0
-
-	for _, modelID := range sortedKeys(p.CatalogIDs(model.Bedrock)) {
-		listed := model.No
-		if listedAll[modelID] {
-			listed = model.Yes
-		} else if degraded {
-			listed = model.Unknown
-		}
-		_, isCandidate := p.BedrockCandidates[modelID]
-		candidate := model.No
-		if isCandidate {
-			candidate = model.Yes
-		} else if degraded {
-			candidate = model.Unknown
-		}
-		invocable := model.Unknown
-		note := ""
-		if p.Probes != nil {
-			if outcome, ok := probeByKey[model.Bedrock+"\x00"+modelID]; ok {
-				if bedrockSuccess[modelID] {
-					invocable = model.Yes
-				} else if outcome.Status == probe.FAIL && !p.Probes.Tripped && !systemic[model.Bedrock+"\x00"+modelID] && len(p.Listings.Degraded) == 0 {
-					invocable = model.No
-				}
-				note = outcome.Reason
-			}
-		}
-		stats := catalogStats(catalogByID[model.Bedrock+"\x00"+modelID])
-		region := p.BedrockCandidates[modelID]
-		if successful, ok := workingRegions[modelID]; ok {
-			region = successful
-		}
-		rows = append(rows, model.Row{
-			Provider:       model.Bedrock,
-			ID:             modelID,
-			Catalog:        model.Yes,
-			ListedDeployed: listed,
-			Candidate:      candidate,
-			Invocable:      invocable,
-			Scoped:         scoped(model.Bedrock, modelID),
-			Region:         region,
-			Note:           note,
-			Stats:          stats,
-		})
-	}
-
 	routerCatalog := p.CatalogIDs(model.Router)
 	deployed := map[string]bool{}
 	for _, id := range p.Router.Deployed {
@@ -256,7 +180,7 @@ func (p *Pipeline) Rows() []model.Row {
 // Drift reports router catalog differences and curated scope gaps.
 func (p *Pipeline) Drift() model.Drift {
 	var unmatched, uncovered []string
-	if p.Probed() && len(p.Listings.Degraded) == 0 && p.Router.Reachable && !p.Probes.Tripped {
+	if p.Probed() && p.Router.Reachable && !p.Probes.Tripped {
 		complete := true
 		for _, row := range p.Rows() {
 			if row.Candidate == model.Yes && row.Invocable == model.Unknown {
@@ -277,10 +201,20 @@ func (p *Pipeline) Drift() model.Drift {
 			}
 			for _, pattern := range p.Patterns {
 				matched := false
-				for _, key := range p.Scope.Matches[pattern] {
-					matched = matched || verified[key]
+				// Only router probes can disprove a router-only scope. A
+				// native provider match remains unverified, not unmatched.
+				routerOnly := strings.HasPrefix(pattern, model.Router+"/")
+				matches := p.Scope.Matches[pattern]
+				if len(matches) > 0 {
+					routerOnly = true
 				}
-				if !matched {
+				for _, key := range matches {
+					matched = matched || verified[key]
+					if !strings.HasPrefix(key, model.Router+"\x00") {
+						routerOnly = false
+					}
+				}
+				if !matched && routerOnly {
 					unmatched = append(unmatched, pattern)
 				}
 			}
@@ -315,8 +249,7 @@ func (p *Pipeline) Drift() model.Drift {
 	return drift
 }
 
-// catalogStats derives stats from the catalog row's strings (used for
-// Bedrock models, which have no router metadata).
+// catalogStats derives fallback stats from the catalog row's strings.
 func catalogStats(entry model.CatalogEntry) model.Stats {
 	ctxTokens, _ := model.ParseTokenCount(entry.Context)
 	maxOut, _ := model.ParseTokenCount(entry.MaxOut)
@@ -361,12 +294,6 @@ func Run(ctx context.Context, cfg paths.Config, doProbe, strict bool) (*Pipeline
 		return nil, err
 	}
 	progress.Report(ctx, "loaded %d Pi catalog models", len(catalogEntries))
-	progress.Report(ctx, "checking AWS credentials for profile %s", cfg.AWSProfile)
-	if err := checkSSO(ctx, cfg); err != nil { // exactly once per run; never logs in
-		return nil, err
-	}
-	progress.Report(ctx, "AWS credentials ready")
-	listings := fetchListings(ctx, cfg)
 	progress.Report(ctx, "fetching router deployment and metadata")
 	routerDeployment, err := fetchRouter(ctx, cfg)
 	if err != nil {
@@ -381,16 +308,6 @@ func Run(ctx context.Context, cfg paths.Config, doProbe, strict bool) (*Pipeline
 		return nil, &RouterUnreachableError{Detail: routerDeployment.Err}
 	}
 
-	registry, err := loadRegistry(cfg.ModelRegistry)
-	if err != nil {
-		return nil, fmt.Errorf("model registry: %w", err)
-	}
-	bedrockCatalog := map[string]bool{}
-	for _, e := range catalogEntries {
-		if e.Provider == model.Bedrock {
-			bedrockCatalog[e.ID] = true
-		}
-	}
 	progress.Report(ctx, "resolving Pi model scope")
 	patterns, err := readPatterns(cfg.PISettings)
 	if err != nil {
@@ -400,57 +317,20 @@ func Run(ctx context.Context, cfg paths.Config, doProbe, strict bool) (*Pipeline
 	if err != nil {
 		return nil, err
 	}
-	probeScope := scope
-	if cfg.LiveSettings != "" && cfg.LiveSettings != cfg.PISettings {
-		live, err := readPatterns(cfg.LiveSettings)
-		if err != nil {
-			return nil, fmt.Errorf("read live settings: %w", err)
-		}
-		liveScope, err := resolveScope(ctx, catalogEntries, live, cfg.ModelsJSON)
-		if err != nil {
-			return nil, err
-		}
-		// Resolve separately: an empty live scope means all models, even
-		// when the snapshot still contains a restricted set of patterns.
-		probeScope.Selected = make(map[string]bool, len(scope.Selected)+len(liveScope.Selected))
-		for key := range scope.Selected {
-			probeScope.Selected[key] = true
-		}
-		for key := range liveScope.Selected {
-			probeScope.Selected[key] = true
-		}
-	}
-	selected := map[string]bool{}
-	for _, entry := range catalogEntries {
-		if entry.Provider == model.Bedrock && probeScope.Selected[entry.Provider+"\x00"+entry.ID] {
-			selected[entry.ID] = true
-		}
-	}
-	bedrockRegions, err := bedrockProbeRegions(cfg, listings, bedrockCatalog, selected, registry.ProbeRegionOverrides)
-	if err != nil {
-		return nil, err
-	}
-	bedrockCandidates := make(map[string]string, len(bedrockRegions))
-	for id, regions := range bedrockRegions {
-		bedrockCandidates[id] = regions[0]
-	}
 	var routerCandidates []string
 	if routerDeployment.Reachable {
 		routerCandidates = append(routerCandidates, routerDeployment.Deployed...)
 		sort.Strings(routerCandidates)
 	}
 	p := &Pipeline{
-		Cfg:               cfg,
-		Catalog:           catalogEntries,
-		Listings:          listings,
-		Router:            routerDeployment,
-		Patterns:          patterns,
-		Scope:             scope,
-		BedrockCandidates: bedrockCandidates,
-		BedrockRegions:    bedrockRegions,
-		RouterCandidates:  routerCandidates,
+		Cfg:              cfg,
+		Catalog:          catalogEntries,
+		Router:           routerDeployment,
+		Patterns:         patterns,
+		Scope:            scope,
+		RouterCandidates: routerCandidates,
 	}
-	progress.Report(ctx, "candidates: %d Bedrock models, %d router models", len(bedrockCandidates), len(routerCandidates))
+	progress.Report(ctx, "candidates: %d router models", len(routerCandidates))
 	if doProbe {
 		if err := p.runProbes(ctx); err != nil {
 			return nil, err
@@ -458,7 +338,7 @@ func Run(ctx context.Context, cfg paths.Config, doProbe, strict bool) (*Pipeline
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		progress.Report(ctx, "probes finished: %d Bedrock models and %d router models verified", len(p.InvocableBedrock()), len(p.InvocableRouter()))
+		progress.Report(ctx, "probes finished: %d router models verified", len(p.InvocableRouter()))
 	}
 	return p, nil
 }

@@ -15,8 +15,7 @@ import (
 	"github.com/luiul/orchard/internal/router"
 )
 
-// runProbes tries further discovered regions when the first one fails. All
-// router IDs are probed using the exact generated definitions sync would
+// runProbes checks all router IDs using the exact generated definitions sync would
 // write, in an isolated Pi agent directory.
 func (p *Pipeline) runProbes(ctx context.Context) error {
 	cfg := p.Cfg
@@ -53,54 +52,27 @@ func (p *Pipeline) runProbes(ctx context.Context) error {
 		}
 		defer func() { _ = os.RemoveAll(agentDir) }()
 	}
-	bedrockIDs := sortedKeys(p.BedrockRegions)
-	remaining := make(map[string][]string, len(bedrockIDs))
-	for _, id := range bedrockIDs {
-		remaining[id] = p.BedrockRegions[id]
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	outcomes := make([]probe.Outcome, 0)
-	tripped := false
-	round := 0
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		var targets []probe.Target
-		for _, id := range bedrockIDs {
-			if len(remaining[id]) > 0 {
-				targets = append(targets, probe.Target{Provider: model.Bedrock, ID: id, Region: remaining[id][0]})
-				remaining[id] = remaining[id][1:]
-			}
-		}
-		if len(outcomes) == 0 && p.Router.Reachable {
-			for _, id := range p.RouterCandidates {
-				targets = append(targets, probe.Target{Provider: model.Router, ID: id, AgentDir: agentDir})
-			}
-		}
-		if len(targets) == 0 || tripped {
-			break
-		}
-		round++
-		progress.Report(ctx, "starting probe round %d: %d calls (%d workers, %ds timeout)", round, len(targets), cfg.ProbeConcurrency, cfg.ProbeTimeout)
-		batch := probeAll(ctx, targets, cfg)
-		if len(batch.Outcomes) != len(targets) {
-			return fmt.Errorf("probe returned %d results for %d targets", len(batch.Outcomes), len(targets))
-		}
-		for i, result := range batch.Outcomes {
-			if result.Provider != targets[i].Provider || result.ID != targets[i].ID || result.Region != targets[i].Region {
-				return fmt.Errorf("probe returned a result for the wrong target: %s", targets[i].ID)
-			}
-			if result.Provider == model.Bedrock && result.Status == probe.OK {
-				remaining[result.ID] = nil
-			}
-			if result.Status != probe.OK && result.Status != probe.FAIL && result.Status != probe.SKIP {
-				return fmt.Errorf("invalid probe result for %s", targets[i].ID)
-			}
-			outcomes = append(outcomes, result)
-		}
-		tripped = batch.Tripped
+	targets := make([]probe.Target, 0, len(p.RouterCandidates))
+	for _, id := range p.RouterCandidates {
+		targets = append(targets, probe.Target{Provider: model.Router, ID: id, AgentDir: agentDir})
 	}
-	p.Probes = &probe.Batch{Outcomes: outcomes, Tripped: tripped}
+	progress.Report(ctx, "starting probes: %d calls (%d workers, %ds timeout)", len(targets), cfg.ProbeConcurrency, cfg.ProbeTimeout)
+	batch := probeAll(ctx, targets, cfg)
+	if len(batch.Outcomes) != len(targets) {
+		return fmt.Errorf("probe returned %d results for %d targets", len(batch.Outcomes), len(targets))
+	}
+	for i, result := range batch.Outcomes {
+		if result.Provider != targets[i].Provider || result.ID != targets[i].ID {
+			return fmt.Errorf("probe returned a result for the wrong target: %s", targets[i].ID)
+		}
+		if result.Status != probe.OK && result.Status != probe.FAIL && result.Status != probe.SKIP {
+			return fmt.Errorf("invalid probe result for %s", targets[i].ID)
+		}
+	}
+	p.Probes = &batch
 	return nil
 }
 

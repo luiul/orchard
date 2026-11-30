@@ -4,7 +4,6 @@ package report
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -15,8 +14,7 @@ import (
 // Short provider labels keep the table readable; the JSON report carries
 // full names.
 var providerLabels = map[string]string{
-	model.Bedrock: "bedrock",
-	model.Router:  "router",
+	model.Router: "router",
 }
 
 var stateMarks = map[model.State]string{
@@ -46,12 +44,12 @@ func stateCell(state model.State) string {
 
 // Table shows one row per model with independent status flags.
 func Table(rows []model.Row) string {
-	headers := []string{"provider", "model", "catalog", "listed/deployed", "candidate", "invocable", "scoped", "region / note"}
+	headers := []string{"provider", "model", "catalog", "deployed", "candidate", "invocable", "scoped", "note"}
 	centered := map[int]bool{2: true, 3: true, 4: true, 5: true, 6: true}
 
 	cells := make([][]string, 0, len(rows))
 	for _, row := range rows {
-		note := strings.Join(strings.Fields(row.Region+" "+row.Note), " ")
+		note := row.Note
 		provider := row.Provider
 		if label, ok := providerLabels[provider]; ok {
 			provider = label
@@ -167,10 +165,6 @@ func JSON(p *pipeline.Pipeline, rows []model.Row, drift model.Drift, generatedAt
 	if p.Router.Err != "" {
 		routerError = p.Router.Err
 	}
-	degraded := p.Listings.Degraded
-	if degraded == nil {
-		degraded = map[string]string{}
-	}
 	rowDocs := make([]any, 0, len(rows))
 	for _, row := range rows {
 		rowDocs = append(rowDocs, map[string]any{
@@ -181,7 +175,6 @@ func JSON(p *pipeline.Pipeline, rows []model.Row, drift model.Drift, generatedAt
 			"candidate":      string(row.Candidate),
 			"invocable":      string(row.Invocable),
 			"scoped":         string(row.Scoped),
-			"region":         row.Region,
 			"note":           row.Note,
 			"stats":          statsDoc(row.Stats),
 		})
@@ -195,13 +188,10 @@ func JSON(p *pipeline.Pipeline, rows []model.Row, drift model.Drift, generatedAt
 	doc := map[string]any{
 		"generatedAt": generatedAt,
 		"meta": map[string]any{
-			"regions":         p.Cfg.Regions(),
-			"defaultRegion":   p.Cfg.DefaultRegion,
 			"probed":          p.Probed(),
 			"circuitTripped":  p.Probes != nil && p.Probes.Tripped,
 			"routerReachable": p.Router.Reachable,
 			"routerError":     routerError,
-			"degradedRegions": degraded,
 		},
 		"rows": rowDocs,
 		"drift": map[string]any{
@@ -244,27 +234,13 @@ func statsDoc(s model.Stats) map[string]any {
 // Summarize renders the one-line counts per provider for the report
 // header.
 func Summarize(p *pipeline.Pipeline) string {
-	invocableBedrock := p.InvocableBedrock()
-	lines := []string{
-		fmt.Sprintf("regions scanned: %s (default: %s)", strings.Join(p.Cfg.Regions(), ", "), p.Cfg.DefaultRegion),
-		fmt.Sprintf("bedrock: %d catalog, %d candidates, %d invocable%s",
-			len(p.CatalogIDs(model.Bedrock)), len(p.BedrockCandidates), len(invocableBedrock),
-			probeNote(p.Probed())),
-	}
+	var lines []string
 	if p.Router.Reachable {
 		lines = append(lines, fmt.Sprintf("router: %d catalog, %d deployed, %d invocable%s",
 			len(p.CatalogIDs(model.Router)), len(p.Router.Deployed), len(p.InvocableRouter()),
 			probeNote(p.Probed())))
 	} else {
 		lines = append(lines, fmt.Sprintf("router: unreachable (%s), router status unknown", p.Router.Err))
-	}
-	regions := make([]string, 0, len(p.Listings.Degraded))
-	for region := range p.Listings.Degraded {
-		regions = append(regions, region)
-	}
-	sort.Strings(regions)
-	for _, region := range regions {
-		lines = append(lines, fmt.Sprintf("degraded region %s: %s", region, p.Listings.Degraded[region]))
 	}
 	return strings.Join(lines, "\n")
 }

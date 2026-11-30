@@ -1,18 +1,6 @@
-"""pi-model-sync: discover and sync the models pi can actually use.
+"""Legacy router discovery and sync command.
 
-Covers both pi providers, `amazon-bedrock` and `ai-model-router`, and walks
-the full availability ladder for each: catalog (pi knows the id), entitled
-(Bedrock account may call it) or deployed (router serves it), candidate
-(worth probing), invocable (survives a live probe through pi), and enabled
-(offered in /model and Ctrl+P via `enabledModels` in settings.json).
-
-Writes three artifacts: `enabledModels` in settings.json (validate only,
-patterns are never auto-edited), `bedrock-models.json` (model to region
-map), and the router section of `models.json` (generated from the live
-gateway).
-
-Design, decisions, and the implementation plan:
-https://github.com/luiul/dotfiles/issues/27
+Historical design: https://github.com/luiul/dotfiles/issues/27
 """
 
 from __future__ import annotations
@@ -26,31 +14,20 @@ from rich.console import Console
 from rich.table import Table
 
 import pi_model_sync
-from pi_model_sync.artifacts import atomic_write, render_bedrock_models, render_models_json, settings_drift
-from pi_model_sync.bedrock import SsoInvalidError
+from pi_model_sync.artifacts import atomic_write, read_patterns, settings_drift
 from pi_model_sync.catalog import CatalogError, load_catalog
+from pi_model_sync.ladder import ROUTER
 from pi_model_sync.paths import Config, ConfigError
 from pi_model_sync.pipeline import Pipeline, RouterUnreachableError, run_pipeline
 from pi_model_sync.probe import ProbeStatus
 from pi_model_sync.report import build_table, drift_sections, report_json, summarize
 
-APP_HELP = """\
-Discover and sync the models [bold]pi[/] can actually use.
-
-Covers both providers, [cyan]amazon-bedrock[/] and
-[cyan]ai-model-router[/], across the whole availability ladder:
-catalog → entitled/deployed → candidate → invocable → enabled.
-
-Design and decisions: https://github.com/luiul/dotfiles/issues/27
-"""
-
 app = typer.Typer(
-    help=APP_HELP,
+    help="Discover and sync Pi models through ai-model-router.",
     no_args_is_help=True,
     add_completion=False,
     pretty_exceptions_show_locals=False,
 )
-
 stdout = Console()
 stderr = Console(stderr=True)
 
@@ -63,63 +40,57 @@ def _version_callback(value: bool) -> None:
 
 @app.callback()
 def main(
-    version: Annotated[
-        bool, typer.Option("--version", callback=_version_callback, is_eager=True, help="Show version and exit.")
-    ] = False,
+    version: Annotated[bool, typer.Option("--version", callback=_version_callback, is_eager=True)] = False,
 ) -> None:
-    """Discover and sync the models pi can actually use."""
+    """Legacy router command. Prefer Orchard for structured probe validation."""
 
 
-def _config() -> Config:
+def _config(
+    *, probe_timeout: int | None = None, probe_concurrency: int | None = None, probe_fail_circuit: int | None = None
+) -> Config:
     try:
-        return Config.from_env()
+        return Config.from_env(
+            probe_timeout=probe_timeout, probe_concurrency=probe_concurrency, probe_fail_circuit=probe_fail_circuit
+        )
     except ConfigError as e:
-        stderr.print(f"[red]{e}[/]")
+        stderr.print(str(e))
         raise typer.Exit(2) from e
 
 
 def _run_pipeline(cfg: Config, *, do_probe: bool, strict: bool) -> Pipeline:
-    """Shared failure handling for every command that walks the ladder."""
     try:
         return asyncio.run(run_pipeline(cfg, do_probe=do_probe, strict=strict))
-    except SsoInvalidError as e:
-        stderr.print(f"[red]{e}[/]")
-        raise typer.Exit(1) from e
-    except RouterUnreachableError as e:
-        stderr.print(f"[red]{e}[/]")
-        raise typer.Exit(1) from e
-    except CatalogError as e:
-        stderr.print(f"[red]{e}[/]")
+    except (RouterUnreachableError, CatalogError, OSError, ValueError) as e:
+        stderr.print(str(e))
         raise typer.Exit(1) from e
 
 
 def _check_circuit(pipeline: Pipeline) -> None:
     if pipeline.probes is not None and pipeline.probes.tripped:
-        stderr.print(
-            "[red]Circuit breaker tripped: too many consecutive probe failures. "
-            "Nothing was written.[/]\n"
-            "This is NOT auto-retried and did NOT run 'aws sso login'. "
-            "Re-run manually once you've confirmed AWS/network health."
-        )
+        stderr.print("Circuit breaker tripped. Nothing was written. Fix the reported failures before rerunning.")
         raise typer.Exit(1)
+
+
+def _print_report(pipeline: Pipeline) -> None:
+    stdout.print(summarize(pipeline))
+    stdout.print(build_table(pipeline.rows()))
+    for title, items, hint in drift_sections(pipeline.drift()):
+        stdout.print(f"\n{title} ({len(items)}): {hint}")
+        for item in items:
+            stdout.print(f"  {item}")
 
 
 @app.command()
 def fetch(
-    catalog_only: Annotated[
-        bool, typer.Option("--catalog-only", help="Only parse the pi catalog, skip AWS and the router.")
-    ] = False,
-    strict: Annotated[
-        bool, typer.Option("--strict", help="Fail when the router is unreachable instead of degrading.")
-    ] = False,
+    catalog_only: Annotated[bool, typer.Option("--catalog-only", help="Skip the router.")] = False,
+    strict: Annotated[bool, typer.Option("--strict", help="Fail when the router is unreachable.")] = False,
 ) -> None:
-    """Refresh all sources: pi catalog, Bedrock entitlements per scanned region, router deployment."""
-    cfg = _config()
+    """Discover the Pi catalog and router deployment without model calls."""
     if catalog_only:
         try:
             catalog = load_catalog()
         except CatalogError as e:
-            stderr.print(f"[red]{e}[/]")
+            stderr.print(str(e))
             raise typer.Exit(1) from e
         table = Table(header_style="bold")
         for column in ("provider", "model", "context", "max-out", "thinking", "images"):
@@ -127,133 +98,80 @@ def fetch(
         for entry in catalog:
             table.add_row(entry.provider, entry.id, entry.context, entry.max_out, entry.thinking, entry.images)
         stdout.print(table)
-        stdout.print(f"{len(catalog)} catalog row(s)")
         return
-
-    pipeline = _run_pipeline(cfg, do_probe=False, strict=strict)
-    stdout.print(summarize(pipeline))
-    for region in cfg.regions:
-        entitled = pipeline.entitlements.by_region.get(region)
-        if entitled is None:
-            continue
-        n_cand = sum(1 for r in pipeline.bedrock_candidates.values() if r == region)
-        stdout.print(f"  {region}: {len(entitled)} entitled, {n_cand} candidate(s) assigned to probe from here")
-    if pipeline.router.reachable:
-        stdout.print(f"  router: {len(pipeline.router.deployed)} deployed: {', '.join(pipeline.router.deployed)}")
+    stdout.print(summarize(_run_pipeline(_config(), do_probe=False, strict=strict)))
 
 
 @app.command()
 def probe(
-    timeout: Annotated[
-        int, typer.Option(envvar="PROBE_TIMEOUT", help="Seconds before a probe is killed and counted systemic.")
-    ] = 45,
-    concurrency: Annotated[int, typer.Option(envvar="PROBE_CONCURRENCY", help="How many probes run at once.")] = 3,
-    fail_circuit: Annotated[
-        int,
-        typer.Option(envvar="PROBE_FAIL_CIRCUIT", help="Consecutive systemic failures that trip the circuit breaker."),
-    ] = 6,
+    timeout: Annotated[int, typer.Option(envvar="PROBE_TIMEOUT", min=1)] = 45,
+    concurrency: Annotated[int, typer.Option(envvar="PROBE_CONCURRENCY", min=1)] = 3,
+    fail_circuit: Annotated[int, typer.Option(envvar="PROBE_FAIL_CIRCUIT", min=1)] = 6,
 ) -> None:
-    """Probe candidate models live through pi. Classified by output text, never by exit code."""
-    cfg = _config()
+    """Probe every deployed router model in an isolated Pi config."""
+    cfg = _config(probe_timeout=timeout, probe_concurrency=concurrency, probe_fail_circuit=fail_circuit)
     pipeline = _run_pipeline(cfg, do_probe=True, strict=False)
     assert pipeline.probes is not None
-    for outcome in pipeline.probes.outcomes:
-        region = f"{outcome.region} " if outcome.region else ""
-        stderr.print(f"  {outcome.status.value}\t{outcome.id}\t{region}{outcome.reason}")
-    ok = sum(1 for o in pipeline.probes.outcomes if o.status is ProbeStatus.OK)
+    ok = sum(o.status is ProbeStatus.OK for o in pipeline.probes.outcomes)
     stdout.print(f"{ok}/{len(pipeline.probes.outcomes)} probes OK")
     _check_circuit(pipeline)
 
 
 @app.command()
 def report(
-    as_json: Annotated[bool, typer.Option("--json", help="Emit the report as JSON for scripting.")] = False,
-    no_probe: Annotated[
-        bool, typer.Option("--no-probe", help="Skip probing (candidates only; faster, less accurate).")
-    ] = False,
-    strict: Annotated[
-        bool, typer.Option("--strict", help="Fail when the router is unreachable instead of degrading.")
-    ] = False,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+    no_probe: Annotated[bool, typer.Option("--no-probe")] = False,
+    strict: Annotated[bool, typer.Option("--strict")] = False,
 ) -> None:
-    """Show the unified availability report across both providers, one flag per rung."""
-    cfg = _config()
-    pipeline = _run_pipeline(cfg, do_probe=not no_probe, strict=strict)
-    _check_circuit(pipeline)
-    rows = pipeline.rows()
-    drift = pipeline.drift()
-    generated_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    """Report router availability and scope without writing files."""
+    pipeline = _run_pipeline(_config(), do_probe=not no_probe, strict=strict)
     if as_json:
-        stdout.print(report_json(pipeline, rows, drift, generated_at))
-        return
-    stdout.print(summarize(pipeline))
-    stdout.print(build_table(rows))
-    for title, items, hint in drift_sections(drift):
-        stdout.print(f"\n[bold]{title}[/] ({len(items)}) -- {hint}:")
-        for item in items:
-            stdout.print(f"  {item}")
+        stdout.print(report_json(pipeline, pipeline.rows(), pipeline.drift(), datetime.now(UTC).isoformat()))
+    else:
+        _print_report(pipeline)
+    _check_circuit(pipeline)
 
 
 @app.command()
 def sync(
-    dry_run: Annotated[bool, typer.Option("--dry-run", help="Probe and print, do not write any artifact.")] = False,
-    no_probe: Annotated[
-        bool, typer.Option("--no-probe", help="Skip probing (candidates only; faster, less accurate).")
-    ] = False,
-    strict: Annotated[
-        bool, typer.Option("--strict", help="Fail when the router is unreachable instead of degrading.")
-    ] = False,
+    dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+    strict: Annotated[bool, typer.Option("--strict")] = False,
 ) -> None:
-    """Run the full pipeline: fetch, probe, report, then write artifacts."""
+    """Verify every deployed router model, then replace only its models array."""
     cfg = _config()
-    pipeline = _run_pipeline(cfg, do_probe=not no_probe, strict=strict)
-    _check_circuit(pipeline)
-    rows = pipeline.rows()
-    drift = pipeline.drift()
-    generated_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    stdout.print(summarize(pipeline))
-    stdout.print(build_table(rows))
-    for title, items, hint in drift_sections(drift):
-        stdout.print(f"\n[bold]{title}[/] ({len(items)}) -- {hint}:")
-        for item in items:
-            stdout.print(f"  {item}")
-
     if warning := settings_drift(cfg.pi_settings, cfg.live_settings):
-        stderr.print(f"[yellow]settings drift: {warning}[/]")
-
-    invocable = pipeline.invocable_bedrock()
-    if not invocable:
-        stderr.print("[red]No usable models after probing. Aborting (files unchanged).[/]")
+        stderr.print(f"settings drift: {warning}")
         raise typer.Exit(1)
-
-    if dry_run:
-        stdout.print("\n(--dry-run: settings.json / bedrock-models.json / models.json not modified)")
-        return
-
-    # Preflight: render every artifact before writing any of them, so a bad
-    # input (missing models.json, broken splice) never leaves a half-written run.
-    new_bedrock = render_bedrock_models(invocable, cfg.default_region, generated_at)
-    new_models: list[dict] = []
-    new_models_text: str | None = None
-    if pipeline.router.reachable:
-        new_models = [entry.entry for entry in pipeline.router.entries.values()]
-        new_models_text = render_models_json(cfg.models_json.read_text(), new_models)
-
-    atomic_write(cfg.bedrock_models_json, new_bedrock)
-    stdout.print(f"\nWrote {len(invocable)} model(s) to {cfg.bedrock_models_json}")
-
-    if new_models_text is not None:
-        atomic_write(cfg.models_json, new_models_text)
-        stdout.print(f"Regenerated ai-model-router section in {cfg.models_json} ({len(new_models)} model(s))")
-        quality: dict[str, dict[str, int]] = {}
-        for entry in pipeline.router.entries.values():
-            for field_name, source in entry.sources.items():
-                quality.setdefault(field_name, {})[source] = quality.setdefault(field_name, {}).get(source, 0) + 1
-        rendered = {f: ", ".join(f"{s} x{n}" for s, n in sorted(srcs.items())) for f, srcs in sorted(quality.items())}
-        stdout.print("  metadata sources per field: " + "; ".join(f"{f}: {v}" for f, v in rendered.items()))
-    else:
-        stdout.print(f"Router unreachable: models.json left untouched ({pipeline.router.error})")
-
-    # enabledModels is validated in place above (dead patterns / uncovered
-    # models are in the drift sections) and never written. The dotfiles copy
-    # of settings.json is the single store of curated patterns.
-    stdout.print(f"enabledModels: {len(pipeline.patterns)} curated pattern(s) validated, file not modified")
+    pipeline = _run_pipeline(cfg, do_probe=True, strict=strict)
+    _check_circuit(pipeline)
+    _print_report(pipeline)
+    probes = pipeline.probes
+    verified = (
+        {o.id for o in probes.outcomes if o.provider == ROUTER and o.status is ProbeStatus.OK} if probes else set()
+    )
+    if (
+        not pipeline.router.reachable
+        or not pipeline.router.deployed
+        or probes is None
+        or len(probes.outcomes) != len(pipeline.router.deployed)
+        or verified != set(pipeline.router.deployed)
+        or any(o.systemic or o.status is not ProbeStatus.OK for o in probes.outcomes)
+    ):
+        stderr.print("Sync refused: incomplete router probes. Files unchanged.")
+        raise typer.Exit(1)
+    try:
+        if (
+            settings_drift(cfg.pi_settings, cfg.live_settings)
+            or read_patterns(cfg.pi_settings) != pipeline.patterns
+            or cfg.models_json.read_text() != pipeline.router_config
+            or not pipeline.proposed_config
+        ):
+            raise ValueError("configuration changed during probes")
+        if dry_run:
+            stdout.print("Preview only. No files changed.")
+            return
+        atomic_write(cfg.models_json, pipeline.proposed_config)
+    except (OSError, ValueError) as e:
+        stderr.print(f"Sync refused: {e}")
+        raise typer.Exit(1) from e
+    stdout.print(f"Updated {len(verified)} router models in {cfg.models_json}; settings unchanged.")

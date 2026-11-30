@@ -85,7 +85,7 @@ func checkCircuit(p *pipeline.Pipeline, stderr io.Writer) int {
 				}
 			}
 		}
-		_, _ = fmt.Fprintln(stderr, "fix the reported failures before rerunning; Orchard did not run aws sso login")
+		_, _ = fmt.Fprintln(stderr, "fix the reported failures before rerunning")
 		return 1
 	}
 	return 0
@@ -98,7 +98,7 @@ func generatedAt() string {
 func commandFetch(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("fetch", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	catalogOnly := fs.Bool("catalog-only", false, "Only parse the pi catalog, skip AWS and the router.")
+	catalogOnly := fs.Bool("catalog-only", false, "Only parse the pi catalog, skip the router.")
 	strict := fs.Bool("strict", false, "Fail when the router is unreachable instead of degrading.")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -129,19 +129,6 @@ func commandFetch(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	_, _ = fmt.Fprintln(stdout, report.Summarize(p))
-	for _, region := range cfg.Regions() {
-		listed, ok := p.Listings.ByRegion[region]
-		if !ok {
-			continue
-		}
-		nCand := 0
-		for _, r := range p.BedrockCandidates {
-			if r == region {
-				nCand++
-			}
-		}
-		_, _ = fmt.Fprintf(stdout, "  %s: %d listed, %d candidate(s) assigned to probe from here\n", region, len(listed), nCand)
-	}
 	if p.Router.Reachable {
 		_, _ = fmt.Fprintf(stdout, "  router: %d deployed: %s\n", len(p.Router.Deployed), strings.Join(p.Router.Deployed, ", "))
 	}
@@ -276,24 +263,8 @@ func commandSync(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "sync refused: model scope changed while probing; files unchanged")
 		return 1
 	}
-	invocable := p.InvocableBedrock()
-	currentBedrock, err := os.ReadFile(cfg.BedrockModelsJSON)
-	if err != nil && !os.IsNotExist(err) {
-		_, _ = fmt.Fprintln(stderr, err)
-		return 1
-	}
-	previous, err := artifacts.BedrockMap(currentBedrock)
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, err)
-		return 1
-	}
-	if err := p.SyncReady(previous); err != nil {
+	if err := p.SyncReady(); err != nil {
 		_, _ = fmt.Fprintf(stderr, "sync refused: %v; files unchanged\n", err)
-		return 1
-	}
-	bedrockChanges, err := artifacts.PreviewBedrock(currentBedrock, invocable)
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
 	var routerChanges string
@@ -320,8 +291,6 @@ func commandSync(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
-	_, _ = fmt.Fprintln(stdout, "\nProposed Bedrock region map changes:")
-	printChanges(stdout, bedrockChanges)
 	_, _ = fmt.Fprintln(stdout, "Proposed router model changes:")
 	printChanges(stdout, routerChanges)
 	if *dryRun {
@@ -329,20 +298,9 @@ func commandSync(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	// Each file replacement is atomic; the two files are not one transaction.
-	stamp := generatedAt()
-	newBedrock, err := artifacts.RenderBedrockModels(invocable, cfg.DefaultRegion, stamp)
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, err)
-		return 1
-	}
-	if err := artifacts.AtomicWrite(cfg.BedrockModelsJSON, newBedrock); err != nil {
-		_, _ = fmt.Fprintln(stderr, err)
-		return 1
-	}
-	_, _ = fmt.Fprintf(stdout, "\nWrote %d verified models to %s\n", len(invocable), cfg.BedrockModelsJSON)
+	// Only models.json is replaced, after all preflight checks pass.
 	if err := artifacts.AtomicWrite(cfg.ModelsJSON, newModelsText); err != nil {
-		_, _ = fmt.Fprintf(stderr, "router write failed after the Bedrock map changed: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "router write failed: %v\n", err)
 		return 1
 	}
 	_, _ = fmt.Fprintf(stdout, "Updated %d deployed router models in %s\n", len(newModels), cfg.ModelsJSON)
@@ -353,7 +311,7 @@ func commandSync(args []string, stdout, stderr io.Writer) int {
 
 func printChanges(out io.Writer, changes string) {
 	if changes == "" {
-		_, _ = fmt.Fprintln(out, "  (no ID or region changes)")
+		_, _ = fmt.Fprintln(out, "  (no model ID changes)")
 		return
 	}
 	_, _ = fmt.Fprintln(out, changes)

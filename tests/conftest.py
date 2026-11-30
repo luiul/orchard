@@ -24,13 +24,3 @@ def router_models() -> dict:
 @pytest.fixture()
 def router_model_info() -> dict:
     return json.loads((FIXTURES / "router-model-info.json").read_text())
-
-
-@pytest.fixture()
-def bedrock_fixture() -> dict[str, dict]:
-    """(region, source) -> captured AWS API response."""
-
-    def load(region: str, source: str) -> dict:
-        return json.loads((FIXTURES / f"bedrock-{source}-{region}.json").read_text())
-
-    return {"load": load}

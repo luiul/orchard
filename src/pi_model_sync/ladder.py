@@ -1,27 +1,12 @@
-"""The availability ladder: shared record types every stage builds on.
-
-Six rungs, each a subset of the one above (see
-`docs/model-availability-vocabulary.md` in the dotfiles repo):
-
-1. catalog   — pi knows the id (`pi --list-models`)
-2. entitled  — the AWS account may call it in a region (Bedrock only)
-   deployed  — the router serves it right now (router only)
-3. candidate — worth probing (catalog ∩ entitled, or deployed ∩ catalog)
-4. invocable — survives a live probe through pi
-5. enabled   — matched by an `enabledModels` pattern in settings.json
-
-Every rung cell is tri-state: YES, NO, or UNKNOWN (source unreachable or
-stage not run). The shared currency is `ModelRow`: one report row per model.
-"""
+"""Shared router report types. Discovery and successful probes are separate facts."""
 
 from __future__ import annotations
 
 import enum
 from dataclasses import dataclass, field
 
-BEDROCK = "amazon-bedrock"
 ROUTER = "ai-model-router"
-PROVIDERS = (BEDROCK, ROUTER)
+PROVIDERS = (ROUTER,)
 
 
 class Rung(enum.Enum):
@@ -52,11 +37,10 @@ class ModelRow:
     provider: str
     id: str
     catalog: Rung = Rung.UNKNOWN
-    entitled_deployed: Rung = Rung.UNKNOWN  # entitled (Bedrock) / deployed (router)
+    entitled_deployed: Rung = Rung.UNKNOWN  # router deployment
     candidate: Rung = Rung.UNKNOWN
     invocable: Rung = Rung.UNKNOWN
     enabled: Rung = Rung.UNKNOWN
-    region: str = ""  # Bedrock: the region it probes from
     note: str = ""
 
 

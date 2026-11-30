@@ -8,7 +8,7 @@ import asyncio
 
 import pytest
 
-from pi_model_sync.ladder import BEDROCK
+from pi_model_sync.ladder import ROUTER
 from pi_model_sync.paths import Config
 from pi_model_sync.probe import (
     CircuitBreaker,
@@ -77,7 +77,7 @@ def test_exit_zero_with_error_text_still_fails(fixtures_dir):
 
 
 def _outcome(status, systemic=False):
-    return ProbeOutcome(id="m", provider=BEDROCK, region="r", status=status, systemic=systemic)
+    return ProbeOutcome(id="m", provider=ROUTER, status=status, systemic=systemic)
 
 
 def test_breaker_trips_on_consecutive_systemic():
@@ -122,14 +122,12 @@ def test_probe_all_skips_after_trip(cfg, monkeypatch):
     scripted = [ProbeStatus.FAIL] * 3 + [ProbeStatus.OK] * 3
     calls = []
 
-    async def fake_probe_one(model_id, provider, region, cfg):
+    async def fake_probe_one(model_id, provider, cfg):
         calls.append(model_id)
-        return ProbeOutcome(
-            id=model_id, provider=provider, region=region, status=scripted[len(calls) - 1], systemic=True
-        )
+        return ProbeOutcome(id=model_id, provider=provider, status=scripted[len(calls) - 1], systemic=True)
 
     monkeypatch.setattr("pi_model_sync.probe.probe_one", fake_probe_one)
-    candidates = [(f"m{i}", BEDROCK, "eu-west-1") for i in range(6)]
+    candidates = [(f"m{i}", ROUTER) for i in range(6)]
     batch = asyncio.run(probe_all(candidates, cfg))
     assert batch.tripped
     statuses = [o.status for o in batch.outcomes]

@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/luiul/orchard/internal/model"
 	"github.com/luiul/orchard/internal/paths"
 	"github.com/luiul/orchard/internal/progress"
 )
@@ -34,7 +33,6 @@ const (
 type Outcome struct {
 	ID       string
 	Provider string
-	Region   string
 	Status   Status
 	Systemic bool
 	Reason   string
@@ -44,7 +42,6 @@ type Outcome struct {
 type Target struct {
 	ID       string
 	Provider string
-	Region   string
 	AgentDir string // isolated Pi config containing the proposed router definitions
 }
 
@@ -128,7 +125,7 @@ func classify(exitCode int, output string, timedOut bool, timeoutSecs int) (Stat
 
 // runPi captures stdout JSONL and adds a structured diagnostic if Pi fails
 // before starting a response. Stderr is never mixed into the event stream.
-var runPi = func(ctx context.Context, id, provider, region string, cfg paths.Config) (exitCode int, output string, timedOut bool) {
+var runPi = func(ctx context.Context, id, provider string, cfg paths.Config) (exitCode int, output string, timedOut bool) {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(cfg.ProbeTimeout)*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "pi",
@@ -146,12 +143,7 @@ var runPi = func(ctx context.Context, id, provider, region string, cfg paths.Con
 		"--no-tools",
 	)
 	cmd.Stdin = nil // devnull
-	if provider == model.Bedrock {
-		cmd.Env = append(os.Environ(),
-			"AWS_PROFILE="+cfg.AWSProfile,
-			"AWS_REGION="+region,
-		)
-	} else if cfg.ProbeAgentDir != "" {
+	if cfg.ProbeAgentDir != "" {
 		cmd.Env = append(os.Environ(), "PI_CODING_AGENT_DIR="+cfg.ProbeAgentDir, "PI_OFFLINE=1")
 	}
 	// Stdout is JSONL. Stderr diagnostics must not corrupt the event stream.
@@ -178,13 +170,13 @@ var runPi = func(ctx context.Context, id, provider, region string, cfg paths.Con
 }
 
 // probeOne probes one model through pi, with a kill-on-timeout deadline.
-var probeOne = func(ctx context.Context, id, provider, region string, cfg paths.Config) Outcome {
-	exitCode, output, timedOut := runPi(ctx, id, provider, region, cfg)
+var probeOne = func(ctx context.Context, id, provider string, cfg paths.Config) Outcome {
+	exitCode, output, timedOut := runPi(ctx, id, provider, cfg)
 	status, systemic, reason, message := classify(exitCode, output, timedOut, cfg.ProbeTimeout)
 	if status == OK && (message.Provider != provider || message.Model != id) {
 		status, systemic, reason = FAIL, true, "(Pi answered with a different provider or model)"
 	}
-	return Outcome{ID: id, Provider: provider, Region: region, Status: status, Systemic: systemic, Reason: reason}
+	return Outcome{ID: id, Provider: provider, Status: status, Systemic: systemic, Reason: reason}
 }
 
 // Breaker counts consecutive systemic failures and trips at the threshold.
@@ -255,7 +247,6 @@ func All(ctx context.Context, targets []Target, cfg paths.Config) Batch {
 					outcomes[i] = Outcome{
 						ID:       target.ID,
 						Provider: target.Provider,
-						Region:   target.Region,
 						Status:   SKIP,
 						Reason:   reason,
 					}
@@ -263,16 +254,16 @@ func All(ctx context.Context, targets []Target, cfg paths.Config) Batch {
 				}
 				progressMu.Lock()
 				started++
-				progress.Report(ctx, "probe %d/%d started: %s/%s%s", started, len(targets), target.Provider, target.ID, regionLabel(target.Region))
+				progress.Report(ctx, "probe %d/%d started: %s/%s", started, len(targets), target.Provider, target.ID)
 				progressMu.Unlock()
 				probeCfg := cfg
 				probeCfg.ProbeAgentDir = target.AgentDir
-				outcome := probeOne(ctx, target.ID, target.Provider, target.Region, probeCfg)
+				outcome := probeOne(ctx, target.ID, target.Provider, probeCfg)
 				breaker.Record(outcome)
 				outcomes[i] = outcome
 				progressMu.Lock()
 				completed++
-				progress.Report(ctx, "probe %d/%d %s: %s/%s%s %s", completed, len(targets), outcome.Status, target.Provider, target.ID, regionLabel(target.Region), outcome.Reason)
+				progress.Report(ctx, "probe %d/%d %s: %s/%s %s", completed, len(targets), outcome.Status, target.Provider, target.ID, outcome.Reason)
 				progressMu.Unlock()
 			}
 		}()
@@ -286,11 +277,4 @@ func All(ctx context.Context, targets []Target, cfg paths.Config) Batch {
 		progress.Report(ctx, "probe batch stopped: circuit breaker tripped (%d/%d completed)", completed, len(targets))
 	}
 	return Batch{Outcomes: outcomes, Tripped: breaker.Tripped()}
-}
-
-func regionLabel(region string) string {
-	if region == "" {
-		return ""
-	}
-	return " (" + region + ")"
 }

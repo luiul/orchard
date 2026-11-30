@@ -1,23 +1,6 @@
-"""The three artifacts, and the rules around them (decision 4).
+"""Read curated patterns and replace only the router models array.
 
-- `enabledModels` in settings.json is the single store of curated patterns.
-  The tool READS it as the pattern list, validates in place, and writes
-  nothing: dead patterns and uncovered invocable models are flagged in the
-  report, a human edits the list. This removes the bash script's duplicate
-  CURATED_PATTERNS store and its "hand-added entries would be dropped"
-  warning class.
-- `bedrock-models.json`: the {modelId: region} map of every invocable
-  Bedrock model across all scanned regions. Key-sorted, atomic write. The
-  live file is a stow symlink, so writing the dotfiles copy is enough.
-- `models.json` router section: `providers["ai-model-router"].models` is
-  regenerated from the live deployment. Everything else (baseUrl, api,
-  apiKey, amazon-bedrock.modelOverrides, formatting) is preserved
-  byte-for-byte via a string-aware splice of just the models array. Also a
-  stow symlink; writing the dotfiles copy is enough.
-
-settings.json is NOT stowed (pi rewrites the live file at runtime), so the
-validator also warns when live and dotfiles copies disagree on
-`enabledModels`.
+Native Vertex, unrelated provider fields, and settings are never rewritten.
 """
 
 from __future__ import annotations
@@ -93,16 +76,6 @@ def atomic_write(path: Path, text: str) -> None:
     except BaseException:
         os.unlink(tmp)
         raise
-
-
-def render_bedrock_models(mapping: dict[str, str], default_region: str, generated_at: str) -> str:
-    """jq -S-compatible rendering: sorted keys, 2-space indent, trailing newline."""
-    doc = {"generatedAt": generated_at, "defaultRegion": default_region, "models": dict(sorted(mapping.items()))}
-    return json.dumps(doc, indent=2, sort_keys=True) + "\n"
-
-
-def write_bedrock_models(path: Path, mapping: dict[str, str], default_region: str, generated_at: str) -> None:
-    atomic_write(path, render_bedrock_models(mapping, default_region, generated_at))
 
 
 def _find_value_span(text: str, start: int) -> tuple[int, int]:

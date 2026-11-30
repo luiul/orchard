@@ -13,13 +13,10 @@ import (
 )
 
 // Provider ids as pi reports them.
-const (
-	Bedrock = "amazon-bedrock"
-	Router  = "ai-model-router"
-)
+const Router = "ai-model-router"
 
 // Providers lists every provider orchard covers.
-var Providers = []string{Bedrock, Router}
+var Providers = []string{Router}
 
 // State records yes, no, or unknown for one independent model status.
 type State string
@@ -56,11 +53,10 @@ type Row struct {
 	Provider       string
 	ID             string
 	Catalog        State
-	ListedDeployed State // listed (Bedrock) / deployed (router)
+	ListedDeployed State // deployed by the router
 	Candidate      State
 	Invocable      State
 	Scoped         State
-	Region         string // Bedrock: the region it probes from
 	Note           string
 	Stats          Stats
 }

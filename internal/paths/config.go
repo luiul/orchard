@@ -1,5 +1,4 @@
-// Package paths resolves Orchard's model sources, regions, and probe settings.
-// The configured regions include EU, US, Japan, and Australia by default.
+// Package paths resolves Orchard's model sources and probe settings.
 package paths
 
 import (
@@ -12,38 +11,23 @@ import (
 // DefaultRouterBaseURL is the HelloFresh ai-model-router's OpenAI-compatible API base.
 const DefaultRouterBaseURL = "https://ai-model-router-api.eu.foundations.prod.int.hellofresh.io/v1"
 
-// DefaultRegion is the region pi invokes Bedrock in by default.
-const DefaultRegion = "eu-west-1"
-
-// DefaultExtraRegions are the regions scanned in addition to DefaultRegion.
-var DefaultExtraRegions = []string{"us-east-1", "ap-northeast-1", "ap-southeast-2"}
-
 // readFile is a package-level variable so tests can swap the filesystem
 // out (the convention for every external call in this repo's family).
 var readFile = os.ReadFile
 
 // Config is the validated runtime configuration every command consumes.
 type Config struct {
-	Dotfiles          string
-	PISettings        string // dotfiles copy of settings.json
-	LiveSettings      string // ~/.pi/agent/settings.json
-	BedrockModelsJSON string
-	ModelsJSON        string
-	ModelRegistry     string
-	AWSProfile        string
-	DefaultRegion     string
-	ExtraRegions      []string
-	ProbeTimeout      int // seconds before a probe is killed and counted systemic
-	ProbeConcurrency  int // how many probes run at once
-	ProbeFailCircuit  int // consecutive systemic failures that trip the circuit breaker
-	RouterBaseURL     string
-	RouterAPIKey      string // empty when unresolved (router state is unknown)
-	ProbeAgentDir     string // temporary Pi agent directory for staged router probes
-}
-
-// Regions returns each region checked for Bedrock models.
-func (c Config) Regions() []string {
-	return append([]string{c.DefaultRegion}, c.ExtraRegions...)
+	Dotfiles         string
+	PISettings       string // dotfiles copy of settings.json
+	LiveSettings     string // ~/.pi/agent/settings.json
+	ModelsJSON       string
+	ModelRegistry    string
+	ProbeTimeout     int // seconds before a probe is killed and counted systemic
+	ProbeConcurrency int // how many probes run at once
+	ProbeFailCircuit int // consecutive systemic failures that trip the circuit breaker
+	RouterBaseURL    string
+	RouterAPIKey     string // empty when unresolved (router state is unknown)
+	ProbeAgentDir    string // temporary Pi agent directory for staged router probes
 }
 
 // Load reads environment and exports the router key only when it came from
@@ -100,44 +84,19 @@ func FromEnv(env map[string]string) (Config, error) {
 	dotfiles := expand(or(env["DOTFILES"], "~/dotfiles"))
 	agentDir := dotfiles + "/pi/.pi/agent"
 
-	defaultRegion := or(env["AWS_REGION"], DefaultRegion)
-	extraRegions := DefaultExtraRegions
-	if raw, exists := env["BEDROCK_REGIONS"]; exists {
-		extraRegions = strings.Fields(raw)
-	} else {
-		filtered := make([]string, 0, len(extraRegions))
-		for _, region := range extraRegions {
-			if region != defaultRegion {
-				filtered = append(filtered, region)
-			}
-		}
-		extraRegions = filtered
-	}
-	seenRegions := map[string]bool{defaultRegion: true}
-	for _, region := range extraRegions {
-		if seenRegions[region] {
-			return Config{}, fmt.Errorf("BEDROCK_REGIONS contains duplicate region %q", region)
-		}
-		seenRegions[region] = true
-	}
-
 	routerKey := loadAPIKey(env, dotfiles, "AI_MODEL_ROUTER_API_KEY")
 
 	return Config{
-		Dotfiles:          dotfiles,
-		PISettings:        expand(or(env["PI_SETTINGS"], agentDir+"/settings.json")),
-		LiveSettings:      expand("~/.pi/agent/settings.json"),
-		BedrockModelsJSON: expand(or(env["BEDROCK_MODELS_JSON"], agentDir+"/bedrock-models.json")),
-		ModelsJSON:        expand(or(env["MODELS_JSON"], agentDir+"/models.json")),
-		ModelRegistry:     expand(or(env["MODEL_REGISTRY"], agentDir+"/model-registry.json")),
-		AWSProfile:        or(env["AWS_PROFILE"], "sso-bedrock"),
-		DefaultRegion:     defaultRegion,
-		ExtraRegions:      extraRegions,
-		ProbeTimeout:      timeout,
-		ProbeConcurrency:  concurrency,
-		ProbeFailCircuit:  failCircuit,
-		RouterBaseURL:     or(env["ROUTER_BASE_URL"], DefaultRouterBaseURL),
-		RouterAPIKey:      routerKey,
+		Dotfiles:         dotfiles,
+		PISettings:       expand(or(env["PI_SETTINGS"], agentDir+"/settings.json")),
+		LiveSettings:     expand("~/.pi/agent/settings.json"),
+		ModelsJSON:       expand(or(env["MODELS_JSON"], agentDir+"/models.json")),
+		ModelRegistry:    expand(or(env["MODEL_REGISTRY"], agentDir+"/model-registry.json")),
+		ProbeTimeout:     timeout,
+		ProbeConcurrency: concurrency,
+		ProbeFailCircuit: failCircuit,
+		RouterBaseURL:    or(env["ROUTER_BASE_URL"], DefaultRouterBaseURL),
+		RouterAPIKey:     routerKey,
 	}, nil
 }
 

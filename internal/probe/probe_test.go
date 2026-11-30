@@ -47,7 +47,7 @@ func TestClassifyFullPiStreamWithStringSystemContent(t *testing.T) {
 
 func TestClassifyIgnoresNonAssistantStringContentOnFailure(t *testing.T) {
 	prefix := `{"type":"message_end","message":{"role":"system","content":"system prompt"}}` + "\n"
-	output := prefix + eventOutput(model.Bedrock, "model", "error", "", "AccessDeniedException: subscription missing")
+	output := prefix + eventOutput(model.Router, "model", "error", "", "AccessDeniedException: subscription missing")
 	status, systemic, reason := Classify(0, output, false, 45)
 	if status != FAIL || systemic || !strings.Contains(reason, "subscription missing") {
 		t.Fatalf("provider failure hidden by system message: %s %v %s", status, systemic, reason)
@@ -58,12 +58,12 @@ func TestValidFullPiStreamsDoNotTripCircuit(t *testing.T) {
 	old := runPi
 	t.Cleanup(func() { runPi = old })
 	output := fixture(t, "probe-ok-json.jsonl")
-	runPi = func(context.Context, string, string, string, paths.Config) (int, string, bool) {
+	runPi = func(context.Context, string, string, paths.Config) (int, string, bool) {
 		return 0, output, false
 	}
 	targets := make([]Target, 8)
 	for i := range targets {
-		targets[i] = Target{ID: "eu.amazon.nova-2-lite-v1:0", Provider: model.Bedrock, Region: "eu-west-1"}
+		targets[i] = Target{ID: "eu.amazon.nova-2-lite-v1:0", Provider: "amazon-bedrock"}
 	}
 	batch := All(context.Background(), targets, paths.Config{ProbeConcurrency: 3, ProbeFailCircuit: 6, ProbeTimeout: 45})
 	if batch.Tripped {
@@ -76,8 +76,8 @@ func TestValidFullPiStreamsDoNotTripCircuit(t *testing.T) {
 	}
 }
 
-func TestClassifyOKBedrock(t *testing.T) {
-	status, systemic, reason := Classify(0, eventOutput(model.Bedrock, "model", "stop", fixture(t, "probe-ok-bedrock.txt"), ""), false, 45)
+func TestClassifyOKText(t *testing.T) {
+	status, systemic, reason := Classify(0, eventOutput(model.Router, "model", "stop", fixture(t, "probe-ok-bedrock.txt"), ""), false, 45)
 	if status != OK || systemic || reason != "" {
 		t.Errorf("got %v %v %q", status, systemic, reason)
 	}
@@ -91,7 +91,7 @@ func TestClassifyOKRouter(t *testing.T) {
 }
 
 func TestClassifyPerModelFailure(t *testing.T) {
-	status, systemic, reason := Classify(1, eventOutput(model.Bedrock, "model", "error", "", fixture(t, "probe-fail-model.txt")), false, 45)
+	status, systemic, reason := Classify(1, eventOutput(model.Router, "model", "error", "", fixture(t, "probe-fail-model.txt")), false, 45)
 	if status != FAIL {
 		t.Errorf("status: %v", status)
 	}
@@ -107,7 +107,7 @@ func TestClassifyPerModelFailure(t *testing.T) {
 }
 
 func TestClassifySystemicFailure(t *testing.T) {
-	status, systemic, _ := Classify(1, eventOutput(model.Bedrock, "model", "error", "", fixture(t, "probe-fail-systemic.txt")), false, 45)
+	status, systemic, _ := Classify(1, eventOutput(model.Router, "model", "error", "", fixture(t, "probe-fail-systemic.txt")), false, 45)
 	if status != FAIL || !systemic {
 		t.Errorf("got %v %v", status, systemic) // "Could not load credentials"
 	}
@@ -132,7 +132,7 @@ func TestEmptyOutputIsNotAWorkingModel(t *testing.T) {
 
 func TestExitZeroWithErrorTextStillFails(t *testing.T) {
 	// pi can exit 0 even when the model call fails: text wins over exit code.
-	status, systemic, _ := Classify(0, eventOutput(model.Bedrock, "model", "error", "", fixture(t, "probe-fail-model.txt")), false, 45)
+	status, systemic, _ := Classify(0, eventOutput(model.Router, "model", "error", "", fixture(t, "probe-fail-model.txt")), false, 45)
 	if status != FAIL || systemic {
 		t.Errorf("got %v %v", status, systemic)
 	}
@@ -177,7 +177,7 @@ func TestRealPiJSONStreamIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("AI_MODEL_ROUTER_API_KEY", "local-test")
-	outcome := probeOne(context.Background(), "fixture-model", model.Router, "", paths.Config{ProbeTimeout: 15, ProbeAgentDir: dir})
+	outcome := probeOne(context.Background(), "fixture-model", model.Router, paths.Config{ProbeTimeout: 15, ProbeAgentDir: dir})
 	if outcome.Status != OK || outcome.Systemic {
 		t.Fatalf("real Pi stream rejected: %+v", outcome)
 	}
@@ -186,10 +186,10 @@ func TestRealPiJSONStreamIntegration(t *testing.T) {
 func TestProbeRejectsPiFallbackModel(t *testing.T) {
 	old := runPi
 	t.Cleanup(func() { runPi = old })
-	runPi = func(context.Context, string, string, string, paths.Config) (int, string, bool) {
+	runPi = func(context.Context, string, string, paths.Config) (int, string, bool) {
 		return 0, eventOutput(model.Router, "fallback", "stop", "hi", ""), false
 	}
-	result := probeOne(context.Background(), "requested", model.Router, "", paths.Config{ProbeTimeout: 1})
+	result := probeOne(context.Background(), "requested", model.Router, paths.Config{ProbeTimeout: 1})
 	if result.Status != FAIL || !result.Systemic {
 		t.Errorf("fallback response counted as requested model: %+v", result)
 	}
@@ -204,7 +204,7 @@ func TestRunPiUsesJSONWithoutProjectResources(t *testing.T) {
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("ORCHARD_TEST_ARGS", argsPath)
-	result := probeOne(context.Background(), "model", model.Router, "", paths.Config{ProbeTimeout: 5, ProbeAgentDir: t.TempDir()})
+	result := probeOne(context.Background(), "model", model.Router, paths.Config{ProbeTimeout: 5, ProbeAgentDir: t.TempDir()})
 	if result.Status != OK {
 		t.Fatalf("fake Pi failed: %+v", result)
 	}
@@ -224,11 +224,11 @@ func TestProbeBatchReportsBeforeAndAfterEachCall(t *testing.T) {
 	t.Cleanup(func() { probeOne = old })
 	var messages []string
 	ctx := progress.WithReporter(context.Background(), func(message string) { messages = append(messages, message) })
-	probeOne = func(_ context.Context, id, provider, region string, _ paths.Config) Outcome {
+	probeOne = func(_ context.Context, id, provider string, _ paths.Config) Outcome {
 		if len(messages) == 0 || !strings.Contains(messages[len(messages)-1], "started") {
 			t.Error("no progress before blocking model call")
 		}
-		return Outcome{ID: id, Provider: provider, Region: region, Status: OK}
+		return Outcome{ID: id, Provider: provider, Status: OK}
 	}
 	batch := All(ctx, []Target{{ID: "one", Provider: model.Router}}, paths.Config{ProbeConcurrency: 1, ProbeFailCircuit: 2})
 	if batch.Tripped || len(messages) != 2 || !strings.Contains(messages[1], "1/1 OK") {
@@ -242,14 +242,14 @@ func TestRunPiPreservesStartupError(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	result := probeOne(context.Background(), "model", model.Router, "", paths.Config{ProbeTimeout: 5})
+	result := probeOne(context.Background(), "model", model.Router, paths.Config{ProbeTimeout: 5})
 	if result.Status != FAIL || !result.Systemic || !strings.Contains(result.Reason, "unknown model argument") {
 		t.Fatalf("startup diagnostic discarded: %+v", result)
 	}
 }
 
 func outcome(status Status, systemic bool) Outcome {
-	return Outcome{ID: "m", Provider: model.Bedrock, Region: "r", Status: status, Systemic: systemic}
+	return Outcome{ID: "m", Provider: model.Router, Status: status, Systemic: systemic}
 }
 
 func TestBreakerTripsOnConsecutiveSystemic(t *testing.T) {
@@ -311,19 +311,19 @@ func TestProbeAllSkipsAfterTrip(t *testing.T) {
 	var mu sync.Mutex
 	calls := 0
 	old := probeOne
-	probeOne = func(_ context.Context, id, _, _ string, _ paths.Config) Outcome {
+	probeOne = func(_ context.Context, id, _ string, _ paths.Config) Outcome {
 		mu.Lock()
 		defer mu.Unlock()
 		status := scripted[calls%len(scripted)]
 		calls++
-		return Outcome{ID: id, Provider: model.Bedrock, Region: "eu-west-1", Status: status, Systemic: status == FAIL}
+		return Outcome{ID: id, Provider: model.Router, Status: status, Systemic: status == FAIL}
 	}
 	t.Cleanup(func() { probeOne = old })
 
 	cfg := paths.Config{ProbeTimeout: 5, ProbeConcurrency: 1, ProbeFailCircuit: 3}
 	targets := make([]Target, 6)
 	for i := range targets {
-		targets[i] = Target{ID: "m" + string(rune('0'+i)), Provider: model.Bedrock, Region: "eu-west-1"}
+		targets[i] = Target{ID: "m" + string(rune('0'+i)), Provider: model.Router}
 	}
 	batch := All(context.Background(), targets, cfg)
 	if !batch.Tripped {

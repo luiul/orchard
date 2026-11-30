@@ -1,5 +1,5 @@
-// Command orchard checks which Pi models are usable across Bedrock regions
-// and the AI Model Router. Use Pi's /model command to choose a model.
+// Command orchard checks which Pi models are usable through the AI Model
+// Router. Use Pi's /model command to choose a model.
 package main
 
 import (
@@ -15,16 +15,16 @@ import (
 //	go build -ldflags "-X main.version=1.2.3"
 var version = "0.1.0-dev"
 
-const helpText = `orchard: check which models pi can use across Bedrock regions
-and the AI Model Router. Use pi's /model command to choose a model.
+const helpText = `orchard: check which models pi can use through the AI Model Router.
+Use pi's /model command to choose a model.
 
 Usage:
   orchard <command> [flags]
 
 Commands:
-  fetch    Discover the pi catalog, Bedrock models, and router deployment.
+  fetch    Discover the pi catalog and router deployment.
            Flags: --catalog-only  --strict
-  probe    Probe discovered and scoped models through pi.
+  probe    Probe deployed router models through pi.
            Flags: --timeout N  --concurrency N  --fail-circuit N
   report   Show discovery and probe results without writing files.
            Flags: --json  --no-probe  --strict

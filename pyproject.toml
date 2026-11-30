@@ -1,12 +1,12 @@
 [project]
 name = "pi-model-sync"
 version = "0.1.0"
-description = "Discover and sync the models pi can actually use, across amazon-bedrock and ai-model-router"
+description = "Discover and sync the models pi can actually use, through ai-model-router"
 readme = "docs/pi-model-sync.md"
 license = "MIT"
 requires-python = ">=3.11"
 authors = [{ name = "Luis Aceituno", email = "aceitunosoriano@gmail.com" }]
-keywords = ["pi", "bedrock", "models", "cli"]
+keywords = ["pi", "router", "models", "cli"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",
@@ -19,7 +19,7 @@ classifiers = [
     "Topic :: Software Development",
     "Typing :: Typed",
 ]
-dependencies = ["typer>=0.12", "rich>=13", "boto3>=1.35", "httpx>=0.27"]
+dependencies = ["typer>=0.12", "rich>=13", "httpx>=0.27"]
 
 [project.urls]
 Repository = "https://github.com/luiul/orchard"

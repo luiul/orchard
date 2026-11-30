@@ -1,26 +1,7 @@
-"""Rung 5, invocable: live probes through pi, provider-agnostic.
+"""Bounded router probes and circuit breaker for the legacy command.
 
-Ported from the bash script's `probe_one`, extended to the router
-(decision 1: deployed does not imply invocable there either).
-
-Semantics, exactly:
-
-- Command: `pi -p "hi" --provider <p> --model <id> --no-session
-  --no-extensions`, stdin from devnull. Bedrock probes carry
-  `AWS_PROFILE`/`AWS_REGION`; router probes rely on
-  `AI_MODEL_ROUTER_API_KEY` in the environment.
-- Classification is by output text, NEVER by exit code (pi can exit 0 even
-  when the model call fails):
-  - OK: exit 0 and no `error|exception|denied|not found|invalid|warning`
-    (case-insensitive) in the output.
-  - Timeout (kill after `PROBE_TIMEOUT`s) -> FAIL, counted systemic.
-  - FAIL reason: first line matching the error regex, truncated to 120 chars.
-- Circuit breaker: `PROBE_FAIL_CIRCUIT` consecutive SYSTEMIC failures trips
-  and aborts the remaining probes; nothing is written afterwards. Per-model
-  failures (marketplace not subscribed, no streaming tool use) are neutral:
-  they neither advance nor reset the streak. Any OK resets it. (Lesson from
-  the 2026-09-14 false trip: alphabetically clustered, account-unavailable
-  catalog ids must not trip the breaker.)
+The legacy text classifier is retained. Prefer Orchard's Go command for
+structured response validation.
 """
 
 from __future__ import annotations
@@ -31,7 +12,6 @@ import os
 import re
 from dataclasses import dataclass
 
-from pi_model_sync.ladder import BEDROCK
 from pi_model_sync.paths import Config
 
 ERROR_RE = re.compile(r"error|exception|denied|not found|invalid|warning", re.IGNORECASE)
@@ -52,7 +32,6 @@ class ProbeStatus(enum.Enum):
 class ProbeOutcome:
     id: str
     provider: str
-    region: str
     status: ProbeStatus
     systemic: bool = False
     reason: str = ""
@@ -87,11 +66,9 @@ class CircuitBreaker:
         # Per-model FAILs are neutral: they neither advance nor reset the streak.
 
 
-async def probe_one(model_id: str, provider: str, region: str, cfg: Config) -> ProbeOutcome:
+async def probe_one(model_id: str, provider: str, cfg: Config) -> ProbeOutcome:
     """Probe one model through pi, with a kill-on-timeout deadline."""
-    env = None
-    if provider == BEDROCK:
-        env = {**os.environ, "AWS_PROFILE": cfg.aws_profile, "AWS_REGION": region}
+    env = {**os.environ, "PI_CODING_AGENT_DIR": cfg.probe_agent_dir, "PI_OFFLINE": "1"}
     proc = await asyncio.create_subprocess_exec(
         "pi",
         "-p",
@@ -102,6 +79,11 @@ async def probe_one(model_id: str, provider: str, region: str, cfg: Config) -> P
         model_id,
         "--no-session",
         "--no-extensions",
+        "--no-context-files",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-tools",
+        "--no-approve",
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
@@ -116,10 +98,14 @@ async def probe_one(model_id: str, provider: str, region: str, cfg: Config) -> P
         proc.kill()
         await proc.wait()
         output, exit_code = b"", 1
+    except asyncio.CancelledError:
+        proc.kill()
+        await proc.wait()
+        raise
     status, systemic, reason = classify_output(
         exit_code, output.decode(errors="replace"), timed_out=timed_out, timeout=cfg.probe_timeout
     )
-    return ProbeOutcome(id=model_id, provider=provider, region=region, status=status, systemic=systemic, reason=reason)
+    return ProbeOutcome(id=model_id, provider=provider, status=status, systemic=systemic, reason=reason)
 
 
 @dataclass
@@ -129,26 +115,25 @@ class ProbeBatch:
 
 
 async def probe_all(
-    candidates: list[tuple[str, str, str]],  # (id, provider, region)
+    candidates: list[tuple[str, str]],  # (id, provider)
     cfg: Config,
 ) -> ProbeBatch:
     """Probe every candidate, `PROBE_CONCURRENCY` at a time, with the breaker."""
     semaphore = asyncio.Semaphore(cfg.probe_concurrency)
     breaker = CircuitBreaker(cfg.probe_fail_circuit)
 
-    async def run(model_id: str, provider: str, region: str) -> ProbeOutcome:
+    async def run(model_id: str, provider: str) -> ProbeOutcome:
         async with semaphore:
             if breaker.tripped:
                 return ProbeOutcome(
                     id=model_id,
                     provider=provider,
-                    region=region,
                     status=ProbeStatus.SKIP,
                     reason="(circuit breaker tripped -- see earlier error)",
                 )
-            outcome = await probe_one(model_id, provider, region, cfg)
+            outcome = await probe_one(model_id, provider, cfg)
             breaker.record(outcome)
             return outcome
 
-    outcomes = await asyncio.gather(*(run(mid, prov, region) for mid, prov, region in candidates))
+    outcomes = await asyncio.gather(*(run(mid, prov) for mid, prov in candidates))
     return ProbeBatch(outcomes=list(outcomes), tripped=breaker.tripped)
